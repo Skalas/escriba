@@ -11,12 +11,26 @@ from unittest.mock import MagicMock, patch
 class TestRecommendModel:
     """Test RAM-based model selection."""
 
-    def test_16gb_gets_large_model(self):
+    def test_16gb_gets_small_model_to_avoid_swap(self):
         from escriba.summarize.llm_summary import recommend_model
 
         with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=16):
             model = recommend_model()
+        assert model == "mlx-community/gemma-4-e4b-it-4bit"
+
+    def test_24gb_gets_large_model(self):
+        from escriba.summarize.llm_summary import recommend_model
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=24):
+            model = recommend_model()
         assert model == "mlx-community/gemma-4-26b-a4b-it-4bit"
+
+    def test_23gb_stays_on_small_model(self):
+        from escriba.summarize.llm_summary import recommend_model
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=23):
+            model = recommend_model()
+        assert model == "mlx-community/gemma-4-e4b-it-4bit"
 
     def test_8gb_gets_small_model(self):
         from escriba.summarize.llm_summary import recommend_model
@@ -52,6 +66,34 @@ class TestRecommendModel:
         with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=0):
             model = recommend_model()
         assert model is None
+
+
+class TestRecommendAsrPreset:
+    """RAM-based ASR (backend, model_size) selection."""
+
+    def test_8gb_gets_cohere_nano(self):
+        from escriba.summarize.llm_summary import recommend_asr_preset
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=8):
+            assert recommend_asr_preset() == ("mlx-audio", "cohere-nano")
+
+    def test_16gb_gets_cohere_nano(self):
+        from escriba.summarize.llm_summary import recommend_asr_preset
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=16):
+            assert recommend_asr_preset() == ("mlx-audio", "cohere-nano")
+
+    def test_24gb_gets_cohere_2b(self):
+        from escriba.summarize.llm_summary import recommend_asr_preset
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=24):
+            assert recommend_asr_preset() == ("mlx-audio", "cohere-2b")
+
+    def test_unknown_ram_gets_light_preset(self):
+        from escriba.summarize.llm_summary import recommend_asr_preset
+
+        with patch("escriba.summarize.llm_summary.get_system_ram_gb", return_value=0):
+            assert recommend_asr_preset() == ("mlx-audio", "cohere-nano")
 
 
 class TestResolveProviderAndModel:

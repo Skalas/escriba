@@ -212,3 +212,83 @@ def test_prompts_templates_round_trip_via_toml(tmp_path: Path) -> None:
     assert len(cfg.prompts.templates) == 2
     assert cfg.prompts.templates[0]["label"] == "X Label"
     assert cfg.prompts.templates[1]["label"] == "Y Label"
+
+
+# ---------------------------------------------------------------------------
+# mlx-audio backend ↔ model_size coherence
+# ---------------------------------------------------------------------------
+
+
+def _streaming_toml(tmp_path: Path, backend: str, model_size: str) -> Path:
+    cfg_path = tmp_path / "escriba.toml"
+    cfg_path.write_text(
+        f'[streaming]\nchunk_duration = 20.0\nbackend = "{backend}"\nmodel_size = "{model_size}"\n',
+        encoding="utf-8",
+    )
+    return cfg_path
+
+
+def test_mlx_audio_is_a_valid_backend() -> None:
+    assert "mlx-audio" in VALID_BACKENDS
+
+
+@pytest.mark.parametrize(
+    "model_size", ["cohere-nano", "cohere-2b", "mlx-community/cohere-transcribe-2.0-8bit"]
+)
+def test_mlx_audio_accepts_presets_and_hf_repo_ids(tmp_path: Path, model_size: str) -> None:
+    cfg = AppConfig.load(_streaming_toml(tmp_path, "mlx-audio", model_size))
+    assert cfg.streaming.backend == "mlx-audio"
+    assert cfg.streaming.model_size == model_size
+
+
+@pytest.mark.parametrize(
+    "model_size",
+    ["medium", "turbo", "../models/x", "org/repo/extra", "untrusted-org/evil-model", "attacker/x"],
+)
+def test_mlx_audio_rejects_whisper_sizes_bad_and_untrusted_ids(
+    tmp_path: Path, model_size: str
+) -> None:
+    with pytest.raises(ConfigValidationError, match="streaming.model_size") as exc_info:
+        AppConfig.load(_streaming_toml(tmp_path, "mlx-audio", model_size))
+    message = str(exc_info.value)
+    assert "cohere-nano" in message and "cohere-2b" in message
+    assert "mlx-community/<model>" in message
+
+
+@pytest.mark.parametrize("backend", ["mlx-whisper", "faster-whisper"])
+def test_whisper_backend_rejects_cohere_preset(tmp_path: Path, backend: str) -> None:
+    with pytest.raises(ConfigValidationError, match="streaming.model_size"):
+        AppConfig.load(_streaming_toml(tmp_path, backend, "cohere-nano"))
+
+
+def test_whisper_backends_keep_accepting_whisper_sizes(tmp_path: Path) -> None:
+    cfg = AppConfig.load(_streaming_toml(tmp_path, "mlx-whisper", "medium"))
+    assert cfg.streaming.model_size == "medium"
+
+
+def test_put_config_rejects_mlx_audio_with_whisper_size(
+    app_state: AppState, minimal_config: AppConfig
+) -> None:
+    """PUT /api/config returns 400 and leaves escriba.toml untouched."""
+    assert minimal_config.config_path is not None
+    before = minimal_config.config_path.read_text(encoding="utf-8")
+    handler = _make_handler(app_state)
+
+    payload, status = handler._put_config({"streaming": {"backend": "mlx-audio"}})
+
+    assert status == 400
+    assert payload["ok"] is False
+    assert "streaming.model_size" in payload["error"]
+    assert minimal_config.config_path.read_text(encoding="utf-8") == before
+
+
+def test_example_config_defaults_to_mlx_audio_cohere_nano() -> None:
+    example = Path(__file__).parent.parent / "escriba.toml.example"
+    cfg = AppConfig.load(example)
+    assert (cfg.streaming.backend, cfg.streaming.model_size) == ("mlx-audio", "cohere-nano")
+
+
+def test_example_config_speaker_mode_needs_no_optional_extra() -> None:
+    """Fresh installs from the example must not require the pyannote extra."""
+    example = Path(__file__).parent.parent / "escriba.toml.example"
+    assert AppConfig.load(example).streaming.speaker.mode == "simple"

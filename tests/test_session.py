@@ -773,3 +773,108 @@ def test_stop_error_is_reported_once(
         assert session.get_status()["error"] is None
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# ASR Metal release before local-LLM title refinement
+# ---------------------------------------------------------------------------
+
+
+def test_stop_releases_transcriber_after_export_and_before_refine(
+    minimal_config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ASR memory is freed before _refine_title runs mlx-lm (no Metal overlap)."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    db = Database(tmp_path / "release.db")
+    try:
+        session = _make_active_session(minimal_config, db)
+        calls: list[str] = []
+        session.transcriber.close.side_effect = lambda: calls.append("close")
+
+        with (
+            patch.object(session, "_export", side_effect=lambda: calls.append("export")),
+            patch.object(session, "_refine_title", side_effect=lambda: calls.append("refine")),
+            patch.object(TranscriptionSession, "_schedule_knowledge_store_export"),
+        ):
+            session.stop()
+
+        assert calls == ["export", "close", "refine"]
+    finally:
+        db.close()
+
+
+def test_stop_continues_when_transcriber_close_raises(
+    minimal_config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    db = Database(tmp_path / "release-raise.db")
+    try:
+        session = _make_active_session(minimal_config, db)
+        session.transcriber.close.side_effect = RuntimeError("metal boom")
+
+        with (
+            patch.object(session, "_export"),
+            patch.object(session, "_refine_title") as refine,
+            patch.object(TranscriptionSession, "_schedule_knowledge_store_export"),
+        ):
+            session.stop()
+
+        refine.assert_called_once()
+    finally:
+        db.close()
+
+
+def test_stop_skips_release_while_process_thread_is_alive(
+    minimal_config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never drop the model under a process thread that may still be inferring."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("escriba.app.session.PROCESS_JOIN_MIN_TIMEOUT_S", 0.01)
+    monkeypatch.setattr("escriba.app.session.PROCESS_JOIN_CHUNK_FACTOR", 0)
+    db = Database(tmp_path / "release-alive.db")
+    try:
+        session = _make_active_session(minimal_config, db)
+        still_alive = MagicMock()
+        still_alive.is_alive.return_value = True
+        session._process_thread = still_alive
+
+        with (
+            patch.object(session, "_export"),
+            patch.object(TranscriptionSession, "_refine_title"),
+            patch.object(TranscriptionSession, "_schedule_knowledge_store_export"),
+        ):
+            session.stop()
+
+        session.transcriber.close.assert_not_called()
+    finally:
+        db.close()
+
+
+def test_retranscribe_closes_transcriber(
+    distinctive_config: AppConfig, wav_file: Path
+) -> None:
+    from escriba.app.session import retranscribe_from_wav
+
+    mock_transcriber = _mock_transcriber()
+    with patch("escriba.app.session._build_transcriber", return_value=mock_transcriber):
+        retranscribe_from_wav(wav_file, distinctive_config)
+
+    mock_transcriber.close.assert_called_once_with()
+
+
+def test_retranscribe_closes_transcriber_even_when_reading_segments_fails(
+    distinctive_config: AppConfig, wav_file: Path
+) -> None:
+    from escriba.app.session import retranscribe_from_wav
+
+    class _ExplodingSegments:
+        def __iter__(self):
+            raise RuntimeError("segments boom")
+
+    mock_transcriber = _mock_transcriber()
+    mock_transcriber.segments = _ExplodingSegments()
+    with patch("escriba.app.session._build_transcriber", return_value=mock_transcriber):
+        with pytest.raises(RuntimeError, match="segments boom"):
+            retranscribe_from_wav(wav_file, distinctive_config)
+
+    mock_transcriber.close.assert_called_once_with()

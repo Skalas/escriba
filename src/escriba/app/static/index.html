@@ -604,7 +604,10 @@
   .settings-label { font-size: 13px; font-weight: 500; min-width: 120px; }
   .settings-input {
     flex: 1;
-    max-width: 220px;
+    max-width: min(220px, 100%);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 6px 10px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -612,6 +615,14 @@
     font-family: inherit;
     background: var(--bg);
     color: var(--text);
+  }
+  @media (max-width: 600px) {
+    /* Stack label above control so selects use the full card width. */
+    .settings-row { flex-wrap: wrap; }
+    .settings-label { min-width: 0; flex: 1 1 100%; }
+    .settings-input { flex: 1 1 100%; max-width: 100%; }
+    /* Wrappers (e.g. key input + show button) must shrink with the card too. */
+    .settings-row > div { min-width: 0; flex-basis: 100%; }
   }
   .settings-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
   .settings-toggle { position: relative; width: 44px; height: 24px; }
@@ -1757,11 +1768,12 @@
         <h3>Transcription</h3>
         <div class="settings-row">
           <span class="settings-label">Model Size</span>
-          <select class="settings-input" id="s-model-size">
+          <select class="settings-input" id="s-model-size" aria-label="Transcription model size">
             <option value="tiny">tiny</option>
             <option value="base">base</option>
             <option value="small">small</option>
             <option value="medium">medium</option>
+            <option value="turbo">turbo</option>
             <option value="large">large</option>
           </select>
         </div>
@@ -1795,12 +1807,14 @@
         </div>
         <div class="settings-row">
           <span class="settings-label">Backend</span>
-          <select class="settings-input" id="s-backend">
+          <select class="settings-input" id="s-backend" aria-label="Transcription backend" onchange="onBackendChange()">
+            <option value="mlx-audio">mlx-audio (Cohere 2)</option>
+            <option value="mlx-whisper">mlx-whisper</option>
             <option value="faster-whisper">faster-whisper</option>
             <option value="openai-whisper">openai-whisper</option>
-            <option value="mlx-whisper">mlx-whisper</option>
           </select>
         </div>
+        <p class="theme-swatch-desc" id="s-dictionary-note" style="margin-top:8px;">Dictionary (<code>[dictionary]</code> in escriba.toml): <code>terms</code> (Whisper <code>initial_prompt</code>) apply only to Whisper backends; <code>replacements</code> apply to all backends.</p>
         <div class="settings-row">
           <span class="settings-label">Chunk Duration (s)</span>
           <input type="number" class="settings-input" id="s-chunk-duration" step="1" min="1" max="60">
@@ -4422,6 +4436,59 @@ function syncThemeSwatches() {
   });
 }
 
+// Transcription backend ↔ model_size catalog (mirrors mlx_audio_models.py).
+const MLX_AUDIO_BACKEND = 'mlx-audio';
+const MLX_AUDIO_MODEL_OPTIONS = [
+  ['cohere-nano', 'cohere-nano (540 MB)'],
+  ['cohere-2b', 'cohere-2b (2.4 GB)'],
+];
+const WHISPER_MODEL_OPTIONS = ['tiny', 'base', 'small', 'medium', 'turbo', 'large'].map(v => [v, v]);
+const DEFAULT_MODEL_BY_FAMILY = { [MLX_AUDIO_BACKEND]: 'cohere-nano', whisper: 'medium' };
+// Custom mlx-audio repos are limited to the trusted mlx-community namespace.
+const MLX_AUDIO_TRUSTED_REPO_RE = /^mlx-community\/[A-Za-z0-9][\w.-]*$/;
+
+function modelFamily(backend) {
+  return backend === MLX_AUDIO_BACKEND ? MLX_AUDIO_BACKEND : 'whisper';
+}
+
+function modelOptionsForBackend(backend) {
+  return modelFamily(backend) === MLX_AUDIO_BACKEND ? MLX_AUDIO_MODEL_OPTIONS : WHISPER_MODEL_OPTIONS;
+}
+
+// A value outside the preset list survives only if it is plausible for the
+// backend: an mlx-community/<model> id for mlx-audio, a bare Whisper size otherwise.
+function isCustomModelAllowed(backend, value) {
+  if (!value) return false;
+  if (modelFamily(backend) === MLX_AUDIO_BACKEND) {
+    return MLX_AUDIO_TRUSTED_REPO_RE.test(value) && !value.includes('..');
+  }
+  const cohereNames = MLX_AUDIO_MODEL_OPTIONS.map(o => o[0]);
+  return !value.includes('/') && !cohereNames.includes(value);
+}
+
+function populateModelSizeOptions(backend, preferred) {
+  const sel = document.getElementById('s-model-size');
+  const options = modelOptionsForBackend(backend).slice();
+  const known = options.some(o => o[0] === preferred);
+  if (!known && isCustomModelAllowed(backend, preferred)) {
+    options.push([preferred, preferred + ' (custom)']);
+  }
+  sel.innerHTML = '';
+  options.forEach(([value, label]) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  });
+  const valid = options.some(o => o[0] === preferred);
+  sel.value = valid ? preferred : DEFAULT_MODEL_BY_FAMILY[modelFamily(backend)];
+}
+
+function onBackendChange() {
+  const backend = document.getElementById('s-backend').value;
+  populateModelSizeOptions(backend, document.getElementById('s-model-size').value);
+}
+
 async function loadSettings() {
   try {
     const res = await apiCall('/api/config');
@@ -4431,9 +4498,9 @@ async function loadSettings() {
     document.getElementById('s-keep-bt-playback').checked = c.audio.keep_bluetooth_playback !== false;
     document.getElementById('s-mic-boost').value = c.audio.mic_boost;
     document.getElementById('s-sample-rate').value = c.audio.sample_rate;
-    document.getElementById('s-model-size').value = c.streaming.model_size;
-    document.getElementById('s-language').value = c.streaming.language;
     document.getElementById('s-backend').value = c.streaming.backend;
+    populateModelSizeOptions(c.streaming.backend, c.streaming.model_size);
+    document.getElementById('s-language').value = c.streaming.language;
     document.getElementById('s-chunk-duration').value = c.streaming.chunk_duration;
     const ar = c.auto_record || {};
     document.getElementById('s-auto-record-enabled').checked = !!ar.enabled;

@@ -1952,3 +1952,127 @@ def test_calendar_load_failure_replaces_toggles_with_static_message(page) -> Non
     assert "Calendar unavailable" in state["banner"]
     assert "Calendar unavailable" not in state["listText"]
 
+
+
+# ---------------------------------------------------------------------------
+# Settings → Transcription: backend ↔ model_size sync (mlx-audio)
+# ---------------------------------------------------------------------------
+
+
+def test_settings_markup_offers_mlx_audio_and_dictionary_note() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert '<option value="mlx-audio">mlx-audio (Cohere 2)</option>' in html
+    assert 'id="s-dictionary-note"' in html
+    assert 'onchange="onBackendChange()"' in html
+
+
+def _model_options(pg) -> list[str]:
+    return pg.evaluate(
+        "Array.from(document.getElementById('s-model-size').options).map(o => o.value)"
+    )
+
+
+def _model_value(pg) -> str:
+    return pg.evaluate("document.getElementById('s-model-size').value")
+
+
+def _select_backend(pg, backend: str) -> None:
+    """Pick a backend the way a user would, firing the inline change handler."""
+    pg.evaluate(
+        """(backend) => {
+          const sel = document.getElementById('s-backend');
+          sel.value = backend;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }""",
+        backend,
+    )
+
+
+def test_mlx_audio_backend_shows_cohere_presets(page) -> None:
+    page.evaluate("populateModelSizeOptions('mlx-whisper', 'medium')")
+    _select_backend(page, "mlx-audio")
+
+    assert _model_options(page) == ["cohere-nano", "cohere-2b"]
+    assert _model_value(page) == "cohere-nano"
+    labels = page.evaluate(
+        "Array.from(document.getElementById('s-model-size').options).map(o => o.textContent)"
+    )
+    assert labels == ["cohere-nano (540 MB)", "cohere-2b (2.4 GB)"]
+
+
+@pytest.mark.parametrize("backend", ["mlx-whisper", "faster-whisper", "openai-whisper"])
+def test_whisper_backends_show_whisper_sizes_and_default_medium(page, backend: str) -> None:
+    page.evaluate("populateModelSizeOptions('mlx-audio', 'cohere-2b')")
+    _select_backend(page, backend)
+
+    assert _model_options(page) == ["tiny", "base", "small", "medium", "turbo", "large"]
+    assert _model_value(page) == "medium"
+
+
+def test_switching_between_whisper_backends_keeps_valid_size(page) -> None:
+    page.evaluate("populateModelSizeOptions('mlx-whisper', 'turbo')")
+    _select_backend(page, "faster-whisper")
+
+    assert _model_value(page) == "turbo"
+
+
+def test_custom_hf_repo_preserved_for_mlx_audio_but_not_whisper(page) -> None:
+    page.evaluate("populateModelSizeOptions('mlx-audio', 'mlx-community/asr-x')")
+    assert _model_options(page) == ["cohere-nano", "cohere-2b", "mlx-community/asr-x"]
+    assert _model_value(page) == "mlx-community/asr-x"
+
+    _select_backend(page, "mlx-whisper")
+    assert _model_value(page) == "medium"
+
+
+@pytest.mark.parametrize("repo", ["untrusted-org/evil-model", "attacker/cohere-transcribe"])
+def test_untrusted_repo_namespace_not_offered_for_mlx_audio(page, repo: str) -> None:
+    """SPA mirrors mlx_audio_models: only mlx-community/<model> custom ids survive."""
+    page.evaluate("(repo) => populateModelSizeOptions('mlx-audio', repo)", repo)
+    assert _model_options(page) == ["cohere-nano", "cohere-2b"]
+    assert _model_value(page) == "cohere-nano"
+
+
+def _settings_route(config: dict):
+    body = json.dumps({"ok": True, "config": config, "env_keys": {}})
+
+    def _route(route) -> None:
+        from urllib.parse import urlparse
+
+        if urlparse(route.request.url).path == "/api/config":
+            route.fulfill(status=200, content_type="application/json", body=body)
+        else:
+            _stub_api(route)
+
+    return _route
+
+
+def _settings_config(backend: str, model_size: str) -> dict:
+    return {
+        "audio": {"audio_source": "system", "mic_boost": 1.0, "sample_rate": 16000},
+        "streaming": {
+            "backend": backend,
+            "model_size": model_size,
+            "language": "auto",
+            "chunk_duration": 20,
+            "summary_model": "auto",
+            "speaker": {"mode": "none", "threshold": 0.3},
+        },
+        "prompts": {"system_prompt": "", "templates": [], "effective_system_prompt": ""},
+    }
+
+
+@pytest.mark.parametrize(
+    ("backend", "model_size"),
+    [("mlx-audio", "cohere-2b"), ("mlx-audio", "mlx-community/asr-x"), ("mlx-whisper", "turbo")],
+)
+def test_load_settings_populates_options_before_setting_model(
+    routed_page, backend: str, model_size: str
+) -> None:
+    pg = routed_page(_settings_route(_settings_config(backend, model_size)))
+    pg.evaluate("loadSettings()")
+    pg.wait_for_function(
+        "document.getElementById('s-backend').value === %s" % json.dumps(backend)
+    )
+
+    assert _model_value(pg) == model_size

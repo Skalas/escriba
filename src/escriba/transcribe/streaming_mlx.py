@@ -1,18 +1,25 @@
-"""Streaming transcriber using mlx-whisper for Apple Silicon GPU acceleration."""
+"""Streaming transcriber using mlx-whisper for Apple Silicon GPU acceleration.
+
+Also hosts ``MLXStreamingTranscriberBase``, the backend-agnostic chunk
+pipeline (decode → bounded-retry inference → segment bookkeeping → metrics →
+clock advance) shared with the mlx-audio backend.
+"""
 
 from __future__ import annotations
 
-import io
+import gc
 import logging
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 from escriba.config import DictionaryConfig
 from escriba.transcribe.config import HallucinationConfig, VADConfig
 from escriba.transcribe.metrics import CaptureMetrics
+from escriba.transcribe.wav_decode import decode_wav_to_float32_16k
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +28,21 @@ CHUNK_INFERENCE_MAX_ATTEMPTS = 2
 CHUNK_INFERENCE_RETRY_BACKOFF_S = 0.1
 TRANSIENT_INFERENCE_ERRORS = (RuntimeError, MemoryError, OSError)
 
+_T = TypeVar("_T")
+
 
 class ChunkProcessingError(Exception):
     """Raised when a valid audio chunk cannot be transcribed after retries."""
+
+
+def release_metal_cache() -> None:
+    """Best-effort release of cached MLX Metal buffers."""
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except Exception:
+        logger.debug("mx.clear_cache() unavailable or failed", exc_info=True)
 
 
 # Verificar si mlx-whisper está disponible
@@ -52,17 +71,24 @@ MLX_MODEL_REPOS = {
 }
 
 
-class StreamingTranscriberMLX:
-    """
-    Transcripción en tiempo real usando mlx-whisper.
+def _mlx_whisper_model_holder() -> Any | None:
+    try:
+        from mlx_whisper.transcribe import ModelHolder
+    except ImportError:
+        return None
+    return ModelHolder
 
-    Optimizado para Apple Silicon con aceleración GPU real.
-    """
+
+class MLXStreamingTranscriberBase:
+    """Shared chunk pipeline; subclasses implement ``_infer_segments``."""
+
+    EXPORT_DEVICE = "mlx"
+    EXPORT_COMPUTE_TYPE = "float16"
 
     def __init__(
         self,
-        model_size: str = "base",
-        language: str = "es",
+        model_size: str,
+        language: str,
         output_file: Optional[Path] = None,
         vad_enabled: bool = True,
         realtime_output: bool = True,
@@ -71,79 +97,50 @@ class StreamingTranscriberMLX:
         metrics: Optional[CaptureMetrics] = None,
         dictionary: Optional[DictionaryConfig] = None,
     ):
-        """
-        Inicializa el transcriber MLX.
-
-        Args:
-            model_size: Tamaño del modelo (tiny, base, small, medium, large, turbo)
-            language: Idioma para transcripción (código ISO 639-1)
-            output_file: Archivo donde escribir transcripciones en tiempo real
-            vad_enabled: Habilitar Voice Activity Detection
-            realtime_output: Mostrar transcripciones en consola en tiempo real
-            vad_config: Configuración VAD. Si es None, se carga desde variables de entorno.
-            hallucination_config: Configuración para prevención de alucinaciones.
-            metrics: Instancia de CaptureMetrics para tracking de métricas (opcional)
-        """
-        if not MLX_AVAILABLE:
-            raise ImportError(
-                "mlx-whisper not available. Install with: pip install mlx-whisper"
-            )
-
         self.model_size = model_size
         self.language = language
         self.output_file = output_file
         self.vad_enabled = vad_enabled
         self.realtime_output = realtime_output
         self.metrics = metrics
-
-        # Configurar VAD y hallucination prevention
         self.vad_config = vad_config or VADConfig.from_env()
         self.hallucination_config = (
             hallucination_config or HallucinationConfig.from_env()
         )
         self.dictionary = dictionary or DictionaryConfig()
 
-        # Buffer para mantener contexto entre chunks
         self.transcription_buffer: list[str] = []
         self.segments: list[dict[str, Any]] = []
         self.start_time = time.time()
         self.accumulated_audio_time = 0.0
-
-        # Lock para thread-safety
         self.lock = threading.Lock()
 
-        # Resolve model repo path and cache locally to avoid HF network checks
-        repo_id = MLX_MODEL_REPOS.get(
-            model_size, f"mlx-community/whisper-{model_size}"
-        )
-        self.model_path = self._resolve_model_path(repo_id)
-        logger.info("Using MLX Whisper model: %s (path: %s)", repo_id, self.model_path)
+    def _infer_segments(
+        self, audio_np: Any, chunk_duration: float
+    ) -> list[dict[str, Any]]:
+        """Return chunk-relative ``{"text", "start", "end"}`` segments.
+
+        Transient failures should go through ``_call_with_retries`` so they
+        surface as ``ChunkProcessingError``.
+        """
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """Release Metal buffers held by inference. Safe to call repeatedly."""
+        with self.lock:
+            release_metal_cache()
 
     @staticmethod
-    def _resolve_model_path(repo_id: str) -> str:
-        """Resolve HF repo to a local path. Downloads on first use, then uses cache."""
-        from huggingface_hub import snapshot_download
-
-        try:
-            # Try local cache first (no network)
-            return snapshot_download(repo_id, local_files_only=True)
-        except Exception:
-            # Not cached yet — download once
-            logger.info("Downloading model %s (first time only)...", repo_id)
-            return snapshot_download(repo_id)
-
-    def _transcribe_with_retries(
-        self, audio_np: Any, transcribe_kwargs: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _call_with_retries(infer: Callable[[], _T]) -> _T:
         """
-        Run mlx-whisper inference with bounded retries on transient failures.
+        Run one inference call with bounded retries on transient failures.
 
         Raises:
             ChunkProcessingError: When all attempts fail with transient errors.
         """
         for attempt in range(1, CHUNK_INFERENCE_MAX_ATTEMPTS + 1):
             try:
-                return mlx_whisper.transcribe(audio_np, **transcribe_kwargs)
+                return infer()
             except TRANSIENT_INFERENCE_ERRORS as exc:
                 if attempt < CHUNK_INFERENCE_MAX_ATTEMPTS:
                     logger.warning(
@@ -164,6 +161,38 @@ class StreamingTranscriberMLX:
                 ) from exc
         raise AssertionError("unreachable")
 
+    def _record_chunk_end(
+        self, start_timestamp: Optional[float], had_transcription: bool
+    ) -> None:
+        if self.metrics and start_timestamp:
+            self.metrics.record_chunk_end(
+                start_timestamp, had_transcription=had_transcription
+            )
+
+    def _record_chunk_failure(self, start_timestamp: Optional[float]) -> None:
+        if self.metrics:
+            self.metrics.record_error()
+        self._record_chunk_end(start_timestamp, had_transcription=False)
+
+    def _store_segments(self, segments: list[dict[str, Any]]) -> list[str]:
+        texts: list[str] = []
+        for segment in segments:
+            text = str(segment.get("text", "")).strip()
+            if text:
+                text = self.dictionary.apply_replacements(text)
+            if text and not self._is_repetitive(text):
+                texts.append(text)
+                start = float(segment.get("start", 0.0))
+                end = float(segment.get("end", start))
+                self._handle_transcription(
+                    text,
+                    self.accumulated_audio_time + start,
+                    self.accumulated_audio_time + end,
+                )
+            elif text:
+                logger.debug("Filtered repetitive text: %s...", text[:50])
+        return texts
+
     def process_wav_chunk(self, wav_data: bytes) -> Optional[str]:
         """
         Procesa un chunk de audio en formato WAV.
@@ -180,7 +209,6 @@ class StreamingTranscriberMLX:
                 A diferencia de ``None``, indica que había audio procesable pero
                 no se pudo transcribir; el caller no debe tratarlo como silencio.
         """
-        # Registrar inicio de procesamiento para métricas
         start_timestamp = None
         if self.metrics:
             start_timestamp = self.metrics.record_chunk_start()
@@ -191,100 +219,19 @@ class StreamingTranscriberMLX:
         # conserven timestamps alineados (#90). 0.0 hasta decodificar el header.
         chunk_duration = 0.0
         try:
-            import wave
-
-            if len(wav_data) < 44:
-                logger.warning("WAV chunk too small: %s bytes", len(wav_data))
-                if self.metrics and start_timestamp:
-                    self.metrics.record_chunk_end(
-                        start_timestamp, had_transcription=False
-                    )
+            decoded = decode_wav_to_float32_16k(wav_data)
+            if decoded is None:
+                self._record_chunk_end(start_timestamp, had_transcription=False)
                 return None
+            audio_np, chunk_duration = decoded
 
-            if wav_data[:4] != b"RIFF" or wav_data[8:12] != b"WAVE":
-                logger.warning("Invalid WAV header")
-                if self.metrics and start_timestamp:
-                    self.metrics.record_chunk_end(
-                        start_timestamp, had_transcription=False
-                    )
-                return None
-
-            # Decode WAV to numpy array — passes audio directly to mlx-whisper,
-            # avoiding the ffmpeg dependency that load_audio() requires.
-            import numpy as np
-
-            wav_io = io.BytesIO(wav_data)
-            with wave.open(wav_io, "rb") as wav_file:
-                sample_rate = wav_file.getframerate()
-                n_frames = wav_file.getnframes()
-                n_channels = wav_file.getnchannels()
-                sampwidth = wav_file.getsampwidth()
-                chunk_duration = n_frames / sample_rate if sample_rate > 0 else 0
-                raw_frames = wav_file.readframes(n_frames)
-
-            if sampwidth == 2:
-                audio_np = np.frombuffer(raw_frames, dtype=np.int16).astype(np.float32) / 32768.0
-            elif sampwidth == 4:
-                audio_np = np.frombuffer(raw_frames, dtype=np.int32).astype(np.float32) / 2147483648.0
-            else:
-                logger.warning("Unsupported sample width: %s", sampwidth)
-                if self.metrics and start_timestamp:
-                    self.metrics.record_chunk_end(
-                        start_timestamp, had_transcription=False
-                    )
-                return None
-
-            if n_channels > 1:
-                audio_np = audio_np.reshape(-1, n_channels).mean(axis=1)
-
-            if sample_rate != 16000:
-                duration_s = len(audio_np) / sample_rate
-                target_len = int(duration_s * 16000)
-                audio_np = np.interp(
-                    np.linspace(0, len(audio_np), target_len, endpoint=False),
-                    np.arange(len(audio_np)),
-                    audio_np,
-                ).astype(np.float32)
-
-            transcribe_kwargs = {
-                "path_or_hf_repo": self.model_path,
-                "condition_on_previous_text": self.hallucination_config.condition_on_previous_text,
-                "no_speech_threshold": self.hallucination_config.no_speech_threshold,
-                "compression_ratio_threshold": self.hallucination_config.compression_ratio_threshold,
-                "logprob_threshold": self.hallucination_config.logprob_threshold,
-                "hallucination_silence_threshold": 2.0,
-            }
-            if self.language and self.language != "auto":
-                transcribe_kwargs["language"] = self.language
-            if self.dictionary.initial_prompt:
-                transcribe_kwargs["initial_prompt"] = self.dictionary.initial_prompt
-            result = self._transcribe_with_retries(audio_np, transcribe_kwargs)
-
-            texts = []
-            if result and "segments" in result:
-                for segment in result["segments"]:
-                    text = segment.get("text", "").strip()
-                    if text:
-                        text = self.dictionary.apply_replacements(text)
-                    if text and not self._is_repetitive(text):
-                        texts.append(text)
-                        start = segment.get("start", 0.0)
-                        end = segment.get("end", start)
-                        self._handle_transcription(
-                            text,
-                            self.accumulated_audio_time + start,
-                            self.accumulated_audio_time + end,
-                        )
-                    elif text:
-                        logger.debug("Filtered repetitive text: %s...", text[:50])
-
+            texts = self._store_segments(
+                self._infer_segments(audio_np, chunk_duration)
+            )
             result_text = " ".join(texts) if texts else None
-
-            if self.metrics and start_timestamp:
-                self.metrics.record_chunk_end(
-                    start_timestamp, had_transcription=(result_text is not None)
-                )
-
+            self._record_chunk_end(
+                start_timestamp, had_transcription=result_text is not None
+            )
             return result_text
 
         except ChunkProcessingError:
@@ -293,21 +240,11 @@ class StreamingTranscriberMLX:
                 "missing from the transcript (clock advanced to preserve sync)",
                 chunk_duration,
             )
-            if self.metrics:
-                self.metrics.record_error()
-                if start_timestamp:
-                    self.metrics.record_chunk_end(
-                        start_timestamp, had_transcription=False
-                    )
+            self._record_chunk_failure(start_timestamp)
             raise
         except Exception as e:
             logger.error("Error processing WAV chunk: %s", e, exc_info=True)
-            if self.metrics:
-                self.metrics.record_error()
-                if start_timestamp:
-                    self.metrics.record_chunk_end(
-                        start_timestamp, had_transcription=False
-                    )
+            self._record_chunk_failure(start_timestamp)
             raise ChunkProcessingError("Unexpected error processing WAV chunk") from e
         finally:
             # Avanzar el reloj por la duración real del chunk aunque la
@@ -433,8 +370,8 @@ class StreamingTranscriberMLX:
         metadata = {
             "model": self.model_size,
             "language": self.language,
-            "device": "mlx",
-            "compute_type": "float16",
+            "device": self.EXPORT_DEVICE,
+            "compute_type": self.EXPORT_COMPUTE_TYPE,
         }
 
         base_name = datetime.now().strftime("transcript_%Y%m%d_%H%M%S")
@@ -452,3 +389,114 @@ class StreamingTranscriberMLX:
             elif fmt == "markdown":
                 output_path = output_dir / f"{base_name}.md"
                 export_to_markdown(segments, output_path)
+
+
+class StreamingTranscriberMLX(MLXStreamingTranscriberBase):
+    """
+    Transcripción en tiempo real usando mlx-whisper.
+
+    Optimizado para Apple Silicon con aceleración GPU real.
+    """
+
+    def __init__(
+        self,
+        model_size: str = "base",
+        language: str = "es",
+        output_file: Optional[Path] = None,
+        vad_enabled: bool = True,
+        realtime_output: bool = True,
+        vad_config: Optional[VADConfig] = None,
+        hallucination_config: Optional[HallucinationConfig] = None,
+        metrics: Optional[CaptureMetrics] = None,
+        dictionary: Optional[DictionaryConfig] = None,
+    ):
+        """
+        Inicializa el transcriber MLX.
+
+        Args:
+            model_size: Tamaño del modelo (tiny, base, small, medium, large, turbo)
+            language: Idioma para transcripción (código ISO 639-1)
+            output_file: Archivo donde escribir transcripciones en tiempo real
+            vad_enabled: Habilitar Voice Activity Detection
+            realtime_output: Mostrar transcripciones en consola en tiempo real
+            vad_config: Configuración VAD. Si es None, se carga desde variables de entorno.
+            hallucination_config: Configuración para prevención de alucinaciones.
+            metrics: Instancia de CaptureMetrics para tracking de métricas (opcional)
+        """
+        if not MLX_AVAILABLE:
+            raise ImportError(
+                "mlx-whisper not available. Install with: uv sync"
+            )
+        super().__init__(
+            model_size=model_size,
+            language=language,
+            output_file=output_file,
+            vad_enabled=vad_enabled,
+            realtime_output=realtime_output,
+            vad_config=vad_config,
+            hallucination_config=hallucination_config,
+            metrics=metrics,
+            dictionary=dictionary,
+        )
+
+        # Resolve model repo path and cache locally to avoid HF network checks
+        repo_id = MLX_MODEL_REPOS.get(
+            model_size, f"mlx-community/whisper-{model_size}"
+        )
+        self.model_path = self._resolve_model_path(repo_id)
+        logger.info("Using MLX Whisper model: %s (path: %s)", repo_id, self.model_path)
+
+    @staticmethod
+    def _resolve_model_path(repo_id: str) -> str:
+        """Resolve HF repo to a local path. Downloads on first use, then uses cache."""
+        from huggingface_hub import snapshot_download
+
+        try:
+            # Try local cache first (no network)
+            return snapshot_download(repo_id, local_files_only=True)
+        except Exception:
+            # Not cached yet — download once
+            logger.info("Downloading model %s (first time only)...", repo_id)
+            return snapshot_download(repo_id)
+
+    def close(self) -> None:
+        """Drop mlx-whisper's cached weights, then release Metal buffers.
+
+        ``mlx_whisper.transcribe.ModelHolder`` keeps the loaded model alive
+        process-wide; ``mx.clear_cache()`` alone would leave it resident.
+        """
+        with self.lock:
+            model_holder = _mlx_whisper_model_holder()
+            if model_holder is not None:
+                model_holder.model = None
+                model_holder.model_path = None
+            gc.collect()
+        super().close()
+
+    def _whisper_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "path_or_hf_repo": self.model_path,
+            "condition_on_previous_text": self.hallucination_config.condition_on_previous_text,
+            "no_speech_threshold": self.hallucination_config.no_speech_threshold,
+            "compression_ratio_threshold": self.hallucination_config.compression_ratio_threshold,
+            "logprob_threshold": self.hallucination_config.logprob_threshold,
+            "hallucination_silence_threshold": 2.0,
+        }
+        if self.language and self.language != "auto":
+            kwargs["language"] = self.language
+        if self.dictionary.initial_prompt:
+            kwargs["initial_prompt"] = self.dictionary.initial_prompt
+        return kwargs
+
+    def _infer_segments(
+        self, audio_np: Any, chunk_duration: float
+    ) -> list[dict[str, Any]]:
+        # Audio goes in as a numpy array, avoiding the ffmpeg dependency
+        # that mlx_whisper.load_audio() requires.
+        kwargs = self._whisper_kwargs()
+        result = self._call_with_retries(
+            lambda: mlx_whisper.transcribe(audio_np, **kwargs)
+        )
+        if not result:
+            return []
+        return list(result.get("segments", []))

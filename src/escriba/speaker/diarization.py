@@ -119,8 +119,8 @@ def diarize_wav(
         # Restore original warning handler before raising
         warnings.showwarning = original_showwarning
         raise RuntimeError(
-            "pyannote-audio is not installed. Install an optional diarization extra "
-            "or run: uv pip install pyannote-audio"
+            "pyannote-audio is not installed. Install the diarization extra with: "
+            "uv sync --extra diarization"
         ) from exc
     finally:
         # Restore original warning handler
