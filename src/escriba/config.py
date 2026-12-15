@@ -22,8 +22,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 VALID_BACKENDS: frozenset[str] = frozenset(
-    {"mlx-whisper", "faster-whisper", "openai-whisper"}
+    {"mlx-audio", "mlx-whisper", "faster-whisper", "openai-whisper"}
 )
+MLX_AUDIO_BACKEND = "mlx-audio"
+DEFAULT_WHISPER_MODEL_SIZE = "medium"
 VALID_AUDIO_SOURCES: frozenset[str] = frozenset({"system", "mic", "both"})
 VALID_KNOWLEDGE_PROVIDERS: frozenset[str] = frozenset(
     {"local-markdown", "webhook", "custom-script"}
@@ -36,6 +38,30 @@ class ConfigValidationError(ValueError):
     The message always names the offending field so the caller can surface
     a clear, actionable error to the user.
     """
+
+
+def validate_backend_model_size(backend: str, model_size: str) -> None:
+    """Reject ``(backend, model_size)`` pairs that cannot load a model.
+
+    Shared by ``AppConfig.validate()`` and CLI overrides so both agree.
+    """
+    from escriba.transcribe.mlx_audio_models import (  # noqa: PLC0415
+        ALLOWED_MLX_AUDIO_MODELS_HINT,
+        MLX_AUDIO_MODEL_REPOS,
+        is_valid_mlx_audio_model,
+    )
+
+    if backend == MLX_AUDIO_BACKEND:
+        if not is_valid_mlx_audio_model(model_size):
+            raise ConfigValidationError(
+                f"streaming.model_size {model_size!r} is not valid for backend "
+                f"'mlx-audio'; {ALLOWED_MLX_AUDIO_MODELS_HINT}"
+            )
+    elif model_size in MLX_AUDIO_MODEL_REPOS:
+        raise ConfigValidationError(
+            f"streaming.model_size {model_size!r} is an mlx-audio preset; set "
+            f"streaming.backend = 'mlx-audio' or use a Whisper size for {backend!r}"
+        )
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -287,7 +313,7 @@ class StreamingConfig:
     # 15s is a good balance between context (accuracy) and latency.
     # Lower values (e.g., 5s) reduce latency; higher values (e.g., 30s) improve accuracy.
     chunk_duration: float = 20.0
-    model_size: str = "medium"
+    model_size: str = DEFAULT_WHISPER_MODEL_SIZE
     language: str = "auto"
     device: str = "auto"
     backend: str = "mlx-whisper"
@@ -521,6 +547,7 @@ class AppConfig:
             )
         if not self.streaming.model_size.strip():
             raise ConfigValidationError("streaming.model_size cannot be empty")
+        validate_backend_model_size(self.streaming.backend, self.streaming.model_size)
         ks = self.knowledge_store
         if ks.provider not in VALID_KNOWLEDGE_PROVIDERS:
             raise ConfigValidationError(
@@ -682,7 +709,7 @@ class AppConfig:
 
         streaming_cfg = StreamingConfig(
             chunk_duration=_resolve(chunk_duration, lambda: get_float_env("STREAMING_CHUNK_DURATION", 20.0, min_value=0.5)),
-            model_size=_resolve(model_size, lambda: get_str_env("STREAMING_MODEL_SIZE", "medium")),
+            model_size=_resolve(model_size, lambda: get_str_env("STREAMING_MODEL_SIZE", DEFAULT_WHISPER_MODEL_SIZE)),
             language=_resolve(language, lambda: get_str_env("STREAMING_LANGUAGE", "auto")),
             device=_resolve(device, lambda: get_str_env("STREAMING_DEVICE", "auto")),
             backend=_resolve(backend, lambda: get_str_env("STREAMING_BACKEND", "mlx-whisper")),

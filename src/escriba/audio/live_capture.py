@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import logging
 import shutil
 import struct
@@ -14,7 +15,9 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 
 from escriba.audio.device_detection import auto_detect_devices
+from escriba.config import DEFAULT_WHISPER_MODEL_SIZE, validate_backend_model_size
 from escriba.summarize import generate_summary
+from escriba.transcribe import close_transcriber
 from escriba.transcribe.metrics import CaptureMetrics
 from escriba.transcribe.streaming import StreamingTranscriber
 from escriba.utils.env import (
@@ -42,6 +45,40 @@ def _load_mlx_transcriber() -> Any | None:
         return StreamingTranscriberMLX if MLX_AVAILABLE else None
     except ImportError:
         return None
+
+
+def _load_mlx_audio_transcriber() -> Any | None:
+    """Return the mlx-audio (Cohere 2) transcriber class, or None if unavailable."""
+    try:
+        from escriba.transcribe.streaming_mlx_audio import (
+            MLX_CORE_AVAILABLE,
+            StreamingTranscriberMLXAudio,
+        )
+
+        # mlx.core can exist without mlx-audio (it is gated to Python >= 3.11).
+        if not MLX_CORE_AVAILABLE or importlib.util.find_spec("mlx_audio.stt") is None:
+            return None
+        return StreamingTranscriberMLXAudio
+    except ImportError:
+        return None
+
+
+def _build_mlx_audio_transcriber(**kwargs: Any) -> Any | None:
+    """Construct the mlx-audio transcriber, or None when the backend is unavailable.
+
+    Mirrors ``session._build_transcriber``: an ImportError at construction
+    falls back to mlx-whisper instead of aborting the capture.
+    """
+    transcriber_cls = _load_mlx_audio_transcriber()
+    if transcriber_cls is None:
+        return None
+    try:
+        transcriber = transcriber_cls(**kwargs)
+    except ImportError:
+        logger.warning("mlx-audio failed to import at load time", exc_info=True)
+        return None
+    logger.info("Using mlx-audio backend (Cohere Transcribe 2)")
+    return transcriber
 
 
 # Intentar importar ScreenCaptureKit (CLI Swift)
@@ -764,6 +801,8 @@ def run_streaming_capture(
     summarize_enabled = bool(overrides.get("summarize", config.streaming.summarize))
     summary_model = str(overrides.get("summary_model", config.streaming.summary_model))
     speaker_mode = str(overrides.get("speaker_mode", config.streaming.speaker.mode))
+    # CLI overrides bypass AppConfig.validate(); apply the same pairing rule.
+    validate_backend_model_size(backend, model_size)
 
     # Configurar archivo de salida
     output_file = combined_transcript or output_dir / "live_transcription.txt"
@@ -774,6 +813,26 @@ def run_streaming_capture(
     transcriber: Any | None = None
 
     # Inicializar transcriber según el backend
+    if backend == "mlx-audio":
+        transcriber = _build_mlx_audio_transcriber(
+            model_size=model_size,
+            language=language,
+            output_file=output_file,
+            vad_enabled=vad_enabled,
+            realtime_output=realtime_output,
+            metrics=metrics,
+            hallucination_config=config.hallucination,
+            dictionary=config.dictionary,
+        )
+        if transcriber is None:
+            logger.warning(
+                "mlx-audio backend requested but not available. "
+                "Falling back to mlx-whisper (model_size=%s).",
+                DEFAULT_WHISPER_MODEL_SIZE,
+            )
+            backend = "mlx-whisper"
+            model_size = DEFAULT_WHISPER_MODEL_SIZE
+
     if backend == "mlx-whisper":
         mlx_transcriber_cls = _load_mlx_transcriber()
         if mlx_transcriber_cls is None:
@@ -1479,6 +1538,13 @@ def run_streaming_capture(
                 logger.error("Error exporting transcript: %s", e, exc_info=True)
 
         logger.info("Post-run: export step completed")
+
+        # Release ASR Metal memory before any summary LLM runs.
+        if transcriber is not None:
+            try:
+                close_transcriber(transcriber)
+            except Exception as e:
+                logger.error("Error releasing transcriber: %s", e, exc_info=True)
 
         # Generar resumen si está habilitado
         summary_output = None

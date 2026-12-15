@@ -13,6 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from escriba.config import DEFAULT_WHISPER_MODEL_SIZE
+from escriba.transcribe import close_transcriber
+
 logger = logging.getLogger(__name__)
 
 # Cap live PCM buffer at this multiple of one transcription chunk.
@@ -421,6 +424,12 @@ class TranscriptionSession:
         # Export transcript (reads segments under the transcriber lock).
         self._run_cleanup_step("transcript export", self._export)
 
+        # Free ASR weights / Metal cache before the mlx-lm title refinement so
+        # both models never sit in unified memory together. Skipped while the
+        # process thread may still be inside process_wav_chunk.
+        if process_thread_finished:
+            self._run_cleanup_step("transcriber release", self._release_transcriber)
+
         # Mark session completed/errored in DB before the LLM title refinement —
         # otherwise the sidebar keeps showing an ACTIVE badge for the full
         # duration of the (unbounded) title-generation call.
@@ -459,6 +468,9 @@ class TranscriptionSession:
         )
 
         logger.info("Session stopped: %s", self.session_id)
+
+    def _release_transcriber(self) -> None:
+        close_transcriber(self.transcriber)
 
     def _process_join_timeout(self) -> float:
         """How long stop() gives the audio-processing thread to drain.
@@ -1408,7 +1420,26 @@ def _build_transcriber(config, *, realtime_output: bool) -> Any:
         "hallucination_config": config.hallucination,
     }
 
-    if config.streaming.backend == "mlx-whisper":
+    backend = config.streaming.backend
+    if backend == "mlx-audio":
+        try:
+            from escriba.transcribe.streaming_mlx_audio import (
+                StreamingTranscriberMLXAudio,
+            )
+
+            return StreamingTranscriberMLXAudio(
+                **shared_kwargs,
+                dictionary=config.dictionary,
+            )
+        except ImportError:
+            logger.warning(
+                "mlx-audio backend unavailable; falling back to mlx-whisper"
+            )
+            # Cohere presets are meaningless to Whisper; use Whisper's default size.
+            shared_kwargs["model_size"] = DEFAULT_WHISPER_MODEL_SIZE
+            backend = "mlx-whisper"
+
+    if backend == "mlx-whisper":
         try:
             from escriba.transcribe.streaming_mlx import StreamingTranscriberMLX
 
@@ -1573,16 +1604,19 @@ def retranscribe_from_wav(audio_path: Path, config) -> list[dict]:
     chunk_bytes = int(sample_rate * channels * 2 * chunk_duration)
     min_bytes = sample_rate * 2  # at least 0.5s
 
-    for offset in range(0, len(all_pcm), chunk_bytes):
-        chunk_pcm = all_pcm[offset : offset + chunk_bytes]
-        if len(chunk_pcm) < min_bytes:
-            continue
-        wav_data = _build_wav(chunk_pcm, sample_rate, channels)
-        try:
-            transcriber.process_wav_chunk(wav_data)
-        except Exception as e:
-            logger.error("Error in re-transcribe chunk: %s", e)
+    try:
+        for offset in range(0, len(all_pcm), chunk_bytes):
+            chunk_pcm = all_pcm[offset : offset + chunk_bytes]
+            if len(chunk_pcm) < min_bytes:
+                continue
+            wav_data = _build_wav(chunk_pcm, sample_rate, channels)
+            try:
+                transcriber.process_wav_chunk(wav_data)
+            except Exception as e:
+                logger.error("Error in re-transcribe chunk: %s", e)
+        segments = list(transcriber.segments)
+    finally:
+        close_transcriber(transcriber)
 
-    segments = list(transcriber.segments)
     logger.info("Re-transcription complete: %d segments", len(segments))
     return segments

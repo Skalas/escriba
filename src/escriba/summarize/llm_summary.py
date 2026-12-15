@@ -64,11 +64,18 @@ def invalidate_models_cache() -> None:
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6-20250514"
 
-# Local model presets ordered by RAM requirement (ascending)
+# Local model presets ordered by RAM requirement (ascending). The 26B model
+# (~14.5 GB) swaps on 16 GB machines; 24 GB is the minimum safe tier once the
+# ASR model has released its Metal cache.
 LOCAL_MODEL_PRESETS: list[tuple[int, str]] = [
     (8, "mlx-community/gemma-4-e4b-it-4bit"),
-    (16, "mlx-community/gemma-4-26b-a4b-it-4bit"),
+    (24, "mlx-community/gemma-4-26b-a4b-it-4bit"),
 ]
+
+# ASR presets by RAM: (backend, model_size). cohere-2b peaks ~2.6 GB Metal.
+ASR_PRECISION_TIER_MIN_RAM_GB = 24
+ASR_LIGHT_PRESET: tuple[str, str] = ("mlx-audio", "cohere-nano")
+ASR_PRECISION_PRESET: tuple[str, str] = ("mlx-audio", "cohere-2b")
 
 
 # The app stores the HuggingFace token as HUGGINGFACE_TOKEN (used by the
@@ -206,6 +213,13 @@ def recommend_model() -> str | None:
         if ram_gb >= min_ram:
             best = repo_id
     return best
+
+
+def recommend_asr_preset() -> tuple[str, str]:
+    """Pick the ``(backend, model_size)`` ASR preset for this machine's RAM."""
+    if get_system_ram_gb() >= ASR_PRECISION_TIER_MIN_RAM_GB:
+        return ASR_PRECISION_PRESET
+    return ASR_LIGHT_PRESET
 
 
 class _LocalModelCache:
@@ -621,7 +635,7 @@ def shutdown_local_inference() -> None:
 # atexit hook would fire only after the wait it exists to prevent. Registering
 # on the same list after that import puts us ahead of it in LIFO order.
 try:
-    threading._register_atexit(shutdown_local_inference)
+    threading._register_atexit(shutdown_local_inference)  # type: ignore[attr-defined]
     _registered_ahead_of_pool_exit = True
 except AttributeError:  # pragma: no cover - CPython internal, present since 3.9
     atexit.register(shutdown_local_inference)

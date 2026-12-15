@@ -15,7 +15,7 @@ from escriba.audio.device_detection import (
     auto_detect_devices,
 )
 from escriba.audio.live_capture import run_live_capture, run_streaming_capture
-from escriba.config import AppConfig, config_to_dict
+from escriba.config import AppConfig, ConfigValidationError, config_to_dict
 from escriba.daemon.client import DaemonClient, is_daemon_running
 from escriba.daemon.server import run_daemon
 from escriba.watch.watch_folder import watch_folder
@@ -112,7 +112,10 @@ def cmd_live_stream(
     model_size: str | None = typer.Option(
         None,
         "--model-size",
-        help="Tamaño del modelo (tiny, base, small, medium, large).",
+        help=(
+            "Modelo: mlx-audio → cohere-nano, cohere-2b, mlx-community/<model>; "
+            "Whisper → tiny, base, small, medium, turbo, large."
+        ),
     ),
     chunk_duration: float | None = typer.Option(
         None,
@@ -143,7 +146,7 @@ def cmd_live_stream(
     backend: str | None = typer.Option(
         None,
         "--backend",
-        help="Backend: faster-whisper|openai-whisper|mlx-whisper.",
+        help="Backend: mlx-audio|mlx-whisper|faster-whisper (openai-whisper: deprecated).",
     ),
     metrics: bool = typer.Option(
         False,
@@ -205,12 +208,15 @@ def cmd_live_stream(
         # Keep compatibility with previous flag: enables simple mode.
         overrides["speaker_mode"] = "simple"
 
-    run_streaming_capture(
-        output_dir,
-        combined_transcript=combined,
-        config=cfg,
-        streaming_overrides=overrides,
-    )
+    try:
+        run_streaming_capture(
+            output_dir,
+            combined_transcript=combined,
+            config=cfg,
+            streaming_overrides=overrides,
+        )
+    except ConfigValidationError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @app.command("watch")
