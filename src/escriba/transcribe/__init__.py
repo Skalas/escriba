@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from escriba.transcribe.streaming import StreamingTranscriber, get_device_config
 
 __all__ = [
+    "close_transcriber",
     "StreamingTranscriber",
     "get_device_config",
     "VADConfig",
@@ -23,6 +24,13 @@ __all__ = [
 ]
 
 _LAZY = {"StreamingTranscriber", "get_device_config"}
+
+
+def close_transcriber(transcriber: Any) -> None:
+    """Release a transcriber's model memory if its backend supports it."""
+    close = getattr(transcriber, "close", None)
+    if callable(close):
+        close()
 
 
 def __getattr__(name: str) -> Any:
