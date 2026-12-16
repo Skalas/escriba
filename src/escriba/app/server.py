@@ -714,16 +714,14 @@ class _Handler(BaseHTTPRequestHandler):
         downloading, result, total = self.app_state.model_download.get_status()
         done = 0
         percent: float | None = None
+        error = None
+        model_id = downloading
         if downloading:
             from escriba.summarize.llm_summary import model_cache_size_bytes
 
             done = model_cache_size_bytes(downloading)
             if total > 0:
                 percent = round(min(100.0, done / total * 100), 1)
-        error = None
-        model_id = downloading
-        status = "idle"
-        if downloading:
             status = "downloading"
         elif isinstance(result, dict):
             if result.get("cancelled"):
@@ -735,10 +733,11 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 status = "error"
                 error = result.get("error")
-        payload: dict[str, Any] = {
+        else:
+            status = "idle"
+        return {
             "ok": True,
             "downloading": downloading,
-            "result": result,
             "status": status,
             "model_id": model_id,
             "progress_pct": percent,
@@ -746,12 +745,6 @@ class _Handler(BaseHTTPRequestHandler):
             "total_bytes": total if downloading else None,
             "error": error,
         }
-        if downloading:
-            payload["downloaded_bytes"] = done
-            payload["total_bytes"] = total
-            if percent is not None:
-                payload["percent"] = percent
-        return payload
 
     def _get_doctor(self) -> dict[str, Any]:
         """In-process doctor report plus MCP snippets.
@@ -965,6 +958,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return {
                     "ok": False,
                     "error": "Stop recording before changing settings",
+                    "error_code": "recording_active",
                 }, 409
 
         import shutil
@@ -974,7 +968,7 @@ class _Handler(BaseHTTPRequestHandler):
             DEFAULT_SYSTEM_PROMPT,
             AppConfig,
             ConfigValidationError,
-            _load_toml,
+            check_toml_syntax,
             config_to_dict,
             update_config_toml,
         )
@@ -1018,14 +1012,13 @@ class _Handler(BaseHTTPRequestHandler):
             toml_data["prompts"] = prompts_patch
 
         config_path = self._config_file_path()
-        if config_path.exists():
-            try:
-                _load_toml(config_path)
-            except Exception as exc:
-                return {
-                    "ok": False,
-                    "error": f"Cannot save: malformed TOML in {config_path}: {exc}",
-                }, 409
+        syntax_error = check_toml_syntax(config_path)
+        if syntax_error:
+            return {
+                "ok": False,
+                "error": f"Cannot save: {syntax_error}",
+                "error_code": "malformed_toml",
+            }, 422
 
         if env_updates or removals:
             env_file = config_path.parent / ".env"
