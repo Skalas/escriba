@@ -61,3 +61,34 @@ terms = ["API", "SDK", "REST", "OAuth"]
 # Calendars to read for Up next. Omit or leave empty = all non-skipped calendars.
 # Settings saves an explicit list when you pick calendars (new ones are not auto-added).
 # calendars = ["Work", "Personal"]
+
+[output]
+# Canonical Markdown v2 (YAML frontmatter + grouped speaker turns), one file per
+# session: YYYY-MM-DD_HHMM_<slug>_<short-id>.md. Written atomically after every
+# finished session and refreshed when the title, notes or speakers change.
+# Defaults to [knowledge_store.local-markdown].output_dir when that is set.
+markdown_dir = "~/Documents/Escriba"
+# false = no Markdown is written at all (it supersedes the legacy
+# [knowledge_store] provider = "local-markdown"; use provider = "none" to also
+# disable a legacy webhook/custom-script export).
+auto_export_markdown = true
+
+[hooks]
+# Optional post-session hooks; they run in addition to the Markdown export and
+# receive the session JSON (including "markdown_path") on stdin / as POST body.
+# The script must live under [knowledge_store.custom-script].scripts_dir
+# (default ~/Library/Application Support/Escriba/scripts). Webhooks must be HTTPS.
+# Hooks also re-run when a saved session is edited, like [knowledge_store].
+on_session_complete_script = ""
+on_session_complete_webhook = ""
+# Env var with the hook webhook's Bearer token (ESCRIBA_HOOK_WEBHOOK_TOKEN).
+# Empty = no Authorization header; the [knowledge_store] token is never reused.
+on_session_complete_webhook_auth_env = ""
+
+[ingest]
+# Auto-transcribe audio dropped into a folder (e.g. iPhone voice memos synced
+# via iCloud). Run with `escriba watch`; each file becomes a session + Markdown.
+watch_dir = ""
+enabled = false
+# Move processed files into <watch_dir>/archive/ after a successful ingest.
+archive_processed = true
