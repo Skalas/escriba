@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import typer
 from dotenv import load_dotenv
@@ -14,14 +16,21 @@ from escriba.audio.device_detection import (
     list_audio_devices,
     auto_detect_devices,
 )
+from escriba.app import session_views
+from escriba.app.database import Database
 from escriba.audio.live_capture import run_live_capture, run_streaming_capture
 from escriba.config import AppConfig, ConfigValidationError, config_to_dict
+from escriba.knowledge.export_worker import export_session_markdown
+from escriba.mcp.errors import EscribaAgentError
+from escriba.transcribe.formats import format_turn_timestamp
 from escriba.daemon.client import DaemonClient, is_daemon_running
 from escriba.daemon.server import run_daemon
 from escriba.watch.watch_folder import watch_folder
 
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 app = typer.Typer(
@@ -221,22 +230,36 @@ def cmd_live_stream(
 
 @app.command("watch")
 def cmd_watch(
-    input_dir: Path = typer.Option(
-        Path("audios"), "--dir", help="Directorio a observar para nuevos audios."
+    ctx: typer.Context,
+    input_dir: Path | None = typer.Option(
+        None,
+        "--dir",
+        help="Directorio a observar (default: [ingest].watch_dir o ./audios).",
     ),
     output_dir: Path = typer.Option(
         Path("transcripts"),
         "--output-dir",
-        help="Directorio donde guardar transcripciones.",
+        help="Directorio donde guardar transcripciones (modo legacy).",
     ),
     combined: Path | None = typer.Option(
         None, "--combined", help="Archivo para transcripción combinada."
     ),
+    ingest: bool | None = typer.Option(
+        None,
+        "--ingest/--no-ingest",
+        help="Crear sesiones + Markdown + hooks (default: [ingest].enabled).",
+    ),
 ) -> None:
+    cfg = _get_cfg(ctx)
+    use_ingest = cfg.ingest.enabled if ingest is None else ingest
+    watch_dir = input_dir or Path(cfg.ingest.watch_dir or "audios").expanduser()
     watch_folder(
-        input_dir=input_dir,
+        input_dir=watch_dir,
         output_dir=output_dir,
         combined_transcript=combined,
+        db=_open_db() if use_ingest else None,
+        config=cfg if use_ingest else None,
+        archive_processed=use_ingest and cfg.ingest.archive_processed,
     )
 
 
@@ -524,6 +547,170 @@ def cmd_download_model(
     except ModelDownloadError as e:
         print(f"Error downloading model: {e.message}")
         raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
+# Agent-first commands (scriptable; --json for agents without MCP)
+# ---------------------------------------------------------------------------
+
+
+def _open_db() -> Database:
+    """Open the session DB without ending another process's live recording."""
+    return Database(close_stale=False)
+
+
+def _print_json(payload: object) -> None:
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+
+
+def _run_agent_query(ctx: typer.Context, query: Callable[[Database, AppConfig], T]) -> T:
+    """Run ``query`` against the DB; agent errors become exit code 1 on stderr."""
+    try:
+        return query(_open_db(), _get_cfg(ctx))
+    except (EscribaAgentError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+def _short_id(session_id: str | None) -> str:
+    return (session_id or "")[:8]
+
+
+@app.command("mcp")
+def cmd_mcp() -> None:
+    """Run the Escriba MCP server over stdio (for Claude Code, Codex, Cursor...)."""
+    from escriba.mcp.server import run_mcp_stdio
+
+    run_mcp_stdio()
+
+
+@app.command("sessions")
+def cmd_sessions(
+    ctx: typer.Context,
+    limit: int = typer.Option(20, "--limit", help="Max sessions (1-100)."),
+    since: str | None = typer.Option(None, "--since", help="ISO-8601 date/datetime."),
+    query: str | None = typer.Option(None, "--query", help="Filter by title words."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """List recent sessions, newest first."""
+    sessions = _run_agent_query(
+        ctx,
+        lambda db, cfg: session_views.list_session_summaries(
+            db, cfg, limit=limit, since=since, query=query
+        ),
+    )
+    if as_json:
+        _print_json(sessions)
+        return
+    for item in sessions:
+        duration = format_turn_timestamp(item["duration_seconds"])
+        print(f"{_short_id(item['id'])}  {item['started_at'] or '-':<32}  {duration:>8}  {item['title']}")
+
+
+@app.command("show")
+def cmd_show(
+    ctx: typer.Context,
+    session_id: str = typer.Argument(..., help="Session id or 'latest'."),
+    raw: bool = typer.Option(False, "--raw", help="Ungrouped segments with timestamps."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """Print a session as canonical Markdown (or raw segments / JSON)."""
+    if as_json:
+        _print_json(
+            _run_agent_query(
+                ctx,
+                lambda db, cfg: session_views.session_detail(
+                    db, cfg, session_id, grouped_turns=not raw
+                ),
+            )
+        )
+        return
+    if raw:
+        detail = _run_agent_query(
+            ctx,
+            lambda db, cfg: session_views.session_detail(db, cfg, session_id, grouped_turns=False),
+        )
+        for seg in detail["transcript"]:
+            speaker = f"{seg['speaker']}: " if seg["speaker"] else ""
+            print(f"[{seg['timestamp']}] {speaker}{seg['text']}")
+        return
+    print(
+        _run_agent_query(ctx, lambda db, _cfg: session_views.render_session_markdown(db, session_id)),
+        end="",
+    )
+
+
+@app.command("search")
+def cmd_search(
+    ctx: typer.Context,
+    query: str = typer.Argument(..., help="Words to search (accent-insensitive)."),
+    limit: int = typer.Option(20, "--limit", help="Max hits (1-50)."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """Full-text search across transcripts and session titles."""
+    hits = _run_agent_query(
+        ctx, lambda db, cfg: session_views.search_hits(db, cfg, query, limit=limit)
+    )
+    if as_json:
+        _print_json(hits)
+        return
+    for hit in hits:
+        stamp = format_turn_timestamp(hit["start_time"]) if hit["start_time"] is not None else "--:--"
+        speaker = f"{hit['speaker']}: " if hit["speaker"] else ""
+        print(f"{_short_id(hit['session_id'])}  {hit['session_title']}  [{stamp}] {speaker}{hit['snippet']}")
+
+
+@app.command("transcribe")
+def cmd_transcribe(
+    ctx: typer.Context,
+    audio_path: Path = typer.Argument(..., help="Audio/video file to transcribe."),
+    title: str | None = typer.Option(None, "--title", help="Session title."),
+    language: str | None = typer.Option(None, "--language", help="Language code (es, en...)."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """Transcribe a file on-device and save it as a session (+ Markdown + hooks)."""
+    from escriba.app.ingestion import ingest_audio_file
+
+    result = _run_agent_query(
+        ctx,
+        lambda db, cfg: ingest_audio_file(
+            audio_path, db=db, config=cfg, source="cli_file", title=title, language=language
+        ),
+    )
+    if as_json:
+        _print_json(result)
+        return
+    print(f"Session {result['session_id']}: {result['title']} ({result['segment_count']} segments)")
+    if result["markdown_path"]:
+        print(result["markdown_path"])
+
+
+@app.command("export")
+def cmd_export(
+    ctx: typer.Context,
+    session_id: str | None = typer.Argument(None, help="Session id or 'latest'."),
+    export_all: bool = typer.Option(False, "--all", help="Export every session."),
+    output_dir: Path | None = typer.Option(
+        None, "--output-dir", help="Target dir (default: [output].markdown_dir)."
+    ),
+) -> None:
+    """(Re)build canonical Markdown files from the database."""
+    if export_all == (session_id is not None):
+        typer.echo("Error: pass a session id or --all (not both).", err=True)
+        raise typer.Exit(code=2)
+
+    def export(db: Database, cfg: AppConfig) -> list[Path]:
+        target = (output_dir or Path(cfg.output.markdown_dir)).expanduser()
+        ids = (
+            [s["id"] for s in db.list_sessions(limit=-1)]
+            if export_all
+            else [session_views.resolve_session(db, session_id or "")["id"]]
+        )
+        written = (export_session_markdown(db, cfg, sid, output_dir=target) for sid in ids)
+        return [path for path in written if path]
+
+    for path in _run_agent_query(ctx, export):
+        print(path)
 
 
 def main() -> None:
