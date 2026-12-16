@@ -358,6 +358,24 @@ def test_malformed_toml_disables_save(page, prefs) -> None:
     assert prefs.path.read_bytes() == broken
 
 
+def test_unrelated_save_keeps_external_audio_source(page, prefs, tmp_path: Path) -> None:
+    """Saving Markdown output must not clobber an audio source written on disk."""
+    notes = tmp_path / "notes"
+    _open(page, prefs)
+    text = prefs.path.read_text(encoding="utf-8")
+    prefs.path.write_text(
+        text.replace('audio_source = "mic"', 'audio_source = "system"', 1),
+        encoding="utf-8",
+    )
+    page.locator("button.tab[data-tab='output']").click()
+    page.locator("#markdown-dir").fill(str(notes))
+    page.locator("#save-btn").click()
+    expect(page.locator("#save-status")).to_have_text("Saved")
+    saved = AppConfig.load(prefs.path)
+    assert saved.audio.audio_source == "system"
+    assert saved.output.markdown_dir == str(notes)
+
+
 def test_mlx_audio_warns_for_unsupported_language(page, prefs) -> None:
     """Cohere warns for Russian and stays quiet for English."""
     _open(page, prefs)

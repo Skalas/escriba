@@ -18,6 +18,7 @@ from escriba.app.server import (
     MAX_BODY_BYTES,
     ApiError,
     AppState,
+    _Handler,
     start_server,
 )
 from escriba.config import AppConfig
@@ -645,6 +646,59 @@ def test_status_endpoint_delivers_the_warning_once(tmp_path) -> None:
     assert "warning" not in handler._get_status()
 
 
+def test_peek_status_leaves_stopped_oneshot_for_a_later_read(live_server) -> None:
+    """GET /api/status?peek=1 must not consume a stopped session's error or warning."""
+    _, port = live_server
+    stopped = MagicMock()
+    stopped.is_active = False
+    stopped.error = "Recording did not stop cleanly"
+    warning = ("tap_dead", "System audio went silent")
+    stopped.get_status.return_value = {
+        "is_active": False,
+        "session_id": "s1",
+        "elapsed": "00:01:00",
+        "segments_count": 1,
+        "error": "Recording did not stop cleanly",
+    }
+    stopped.peek_warning_item.return_value = warning
+
+    def consume_error():
+        error, stopped.error = stopped.error, None
+        stopped.get_status.return_value = {
+            **stopped.get_status.return_value,
+            "error": None,
+        }
+        return error
+
+    def consume_warning():
+        item = stopped.peek_warning_item.return_value
+        stopped.peek_warning_item.return_value = None
+        return item
+
+    stopped.consume_error.side_effect = consume_error
+    stopped.consume_warning_item.side_effect = consume_warning
+    _Handler.app_state.session = stopped
+
+    peek_status, peek_body = _http(port, "GET", "/api/status?peek=1")
+    assert peek_status == 200
+    assert peek_body["error"] == "Recording did not stop cleanly"
+    assert peek_body["warning"] == "System audio went silent"
+    assert peek_body["warning_source"] == "tap_dead"
+    stopped.consume_error.assert_not_called()
+    stopped.consume_warning_item.assert_not_called()
+
+    status, body = _http(port, "GET", "/api/status")
+    assert status == 200
+    assert body["error"] == "Recording did not stop cleanly"
+    assert body["warning"] == "System audio went silent"
+    assert body["warning_source"] == "tap_dead"
+
+    again_status, again = _http(port, "GET", "/api/status")
+    assert again_status == 200
+    assert again.get("error") is None
+    assert "warning" not in again
+
+
 def _raw_http(
     port: int, method: str, path: str, body: bytes = b""
 ) -> tuple[int, str, bytes]:
@@ -676,6 +730,20 @@ def test_root_redirects_to_preferences(live_server) -> None:
     assert location == "/preferences"
     assert payload == b""
     assert content_type == ""
+
+
+def test_preferences_refuses_framing(live_server) -> None:
+    """GET /preferences sends the clickjacking headers before the body."""
+    _, port = live_server
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/preferences")
+    resp = conn.getresponse()
+    assert resp.status == 200
+    assert resp.getheader("X-Frame-Options") == "DENY"
+    assert resp.getheader("Content-Security-Policy") == "frame-ancestors 'none'"
+    body = resp.read()
+    conn.close()
+    assert b"Escriba Preferences" in body
 
 
 def test_preferences_page_is_html(live_server) -> None:
