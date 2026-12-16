@@ -24,7 +24,12 @@ def make_handler(app_state: AppState) -> _Handler:
 
 @pytest.fixture(autouse=True)
 def _isolate_knowledge_store(tmp_path_factory, monkeypatch):
-    """Keep background knowledge exports out of the real ~/Documents/Escriba."""
+    """Keep background knowledge exports out of the real ~/Documents/Escriba.
+
+    Canonical ``[output]`` exports pointed at the default directory are
+    redirected too; tests that configure an explicit ``markdown_dir`` keep it.
+    """
+    from escriba.config import DEFAULT_MARKDOWN_DIR
     from escriba.knowledge import factory
     from escriba.knowledge.local_markdown import LocalMarkdownAdapter
 
@@ -34,4 +39,12 @@ def _isolate_knowledge_store(tmp_path_factory, monkeypatch):
         "get_knowledge_store",
         lambda _ks_config: LocalMarkdownAdapter(output_dir=str(out_dir)),
     )
+
+    def _isolated_markdown_adapter(output_config):
+        target = output_config.markdown_dir
+        if target == DEFAULT_MARKDOWN_DIR:
+            target = str(out_dir)
+        return LocalMarkdownAdapter(output_dir=target)
+
+    monkeypatch.setattr(factory, "get_markdown_adapter", _isolated_markdown_adapter)
     return out_dir

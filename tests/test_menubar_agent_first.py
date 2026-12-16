@@ -22,7 +22,7 @@ from escriba.app.menubar import (
     describe_capture_status,
     format_elapsed,
 )
-from escriba.config import AppConfig, KnowledgeStoreConfig, KnowledgeStoreMdConfig
+from escriba.config import AppConfig, KnowledgeStoreConfig, KnowledgeStoreMdConfig, OutputConfig
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MENUBAR_SOURCE = REPO_ROOT / "src" / "escriba" / "app" / "menubar.py"
@@ -65,6 +65,7 @@ class FakeSession:
 def config(tmp_path: Path) -> AppConfig:
     markdown_dir = tmp_path / "notes"
     return AppConfig(
+        output=OutputConfig(markdown_dir=str(markdown_dir)),
         knowledge_store=KnowledgeStoreConfig(
             local_markdown=KnowledgeStoreMdConfig(output_dir=str(markdown_dir))
         ),

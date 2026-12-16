@@ -15,5 +15,10 @@ class KnowledgeStore(ABC):
         summary_json: dict[str, Any] | None,
         audio_path: Path | None,
         segments: list[dict[str, Any]] | None = None,
+        markdown_path: Path | None = None,
     ) -> None:
-        """Export a completed session. Must not raise — log failures instead."""
+        """Export a completed session. Must not raise — log failures instead.
+
+        ``markdown_path`` is the canonical Markdown file already written for
+        this session (None when Markdown export is disabled or failed).
+        """

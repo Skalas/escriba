@@ -32,7 +32,8 @@ class WebhookAdapter(KnowledgeStore):
         allow_localhost: bool = False,
     ) -> None:
         self._url = validate_webhook_url(url, allow_localhost=allow_localhost)
-        self._auth_env = validate_webhook_auth_env(auth_env)
+        # Empty auth_env = send no Authorization header (no implicit token reuse).
+        self._auth_env = validate_webhook_auth_env(auth_env) if auth_env.strip() else ""
         self._timeout = min(timeout_seconds, EXPORT_TIMEOUT_CAP_SECONDS)
 
     def export(
@@ -41,10 +42,13 @@ class WebhookAdapter(KnowledgeStore):
         summary_json: dict[str, Any] | None,
         audio_path: Path | None,
         segments: list[dict[str, Any]] | None = None,
+        markdown_path: Path | None = None,
     ) -> None:
-        payload = build_export_payload(session, summary_json, audio_path, segments)
+        payload = build_export_payload(
+            session, summary_json, audio_path, segments, markdown_path
+        )
         headers = {"Content-Type": "application/json"}
-        token = os.getenv(self._auth_env, "").strip()
+        token = os.getenv(self._auth_env, "").strip() if self._auth_env else ""
         if token:
             headers["Authorization"] = f"Bearer {token}"
         body = json.dumps(payload, default=str).encode("utf-8")

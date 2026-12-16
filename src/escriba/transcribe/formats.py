@@ -6,6 +6,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+CANONICAL_SCHEMA_VERSION = 2
+TURN_MERGE_GAP_SECONDS: float = 8.0
+DEFAULT_SESSION_SOURCE = "live_call"
+_SECONDS_PER_HOUR = 3600
+
 
 # ---------------------------------------------------------------------------
 # Session-export builders (shared by app layer and knowledge adapters)
@@ -82,6 +87,195 @@ def build_session_export_markdown(
             lines.append(f"{anchor}[{timestamp}] {text}")
 
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Canonical Markdown v2 (agent-first contract)
+# ---------------------------------------------------------------------------
+
+# Characters YAML forbids unescaped in double-quoted scalars (or treats as line
+# breaks) that ``json.dumps`` leaves alone.
+_YAML_UNSAFE_CODEPOINTS = frozenset(
+    [*range(0x7F, 0xA0), 0x2028, 0x2029, 0xFEFF, *range(0xD800, 0xE000), 0xFFFE, 0xFFFF]
+)
+
+
+def _yaml_quote(value: object) -> str:
+    """Render ``value`` as a YAML double-quoted scalar (JSON-compatible escaping)."""
+    encoded = json.dumps(str(value), ensure_ascii=False)
+    return "".join(
+        f"\\u{ord(ch):04x}" if ord(ch) in _YAML_UNSAFE_CODEPOINTS else ch
+        for ch in encoded
+    )
+
+
+def _yaml_scalar(value: object) -> str:
+    """Render a frontmatter scalar: null, number, or escaped string."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return _yaml_quote(value)
+
+
+def _single_line(value: object) -> str:
+    """Collapse whitespace/newlines so a value is safe inside a Markdown heading."""
+    return " ".join(str(value).split())
+
+
+def format_turn_timestamp(seconds: float | int | None) -> str:
+    """Format a turn start as ``MM:SS`` (``H:MM:SS`` past one hour)."""
+    total = max(int(seconds or 0), 0)
+    hours, remainder = divmod(total, _SECONDS_PER_HOUR)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _segment_gap(previous: dict[str, Any], current: dict[str, Any]) -> float:
+    """Silence between two segments; falls back to start-to-start without end."""
+    current_start = float(current.get("start_time") or 0.0)
+    prev_end = previous.get("end_time")
+    reference = prev_end if prev_end is not None else previous.get("start_time")
+    return current_start - float(reference or 0.0)
+
+
+def group_speaker_turns(
+    segments: list[dict[str, Any]],
+    max_gap_seconds: float = TURN_MERGE_GAP_SECONDS,
+) -> list[dict[str, Any]]:
+    """Merge consecutive same-speaker segments separated by ``<= max_gap_seconds``.
+
+    Each turn keeps the first segment's ``start_time``, the last segment's
+    ``end_time``, the resolved ``speaker`` label, and the joined cleaned text.
+    Blank segments are dropped.
+    """
+    turns: list[dict[str, Any]] = []
+    last_segment: dict[str, Any] | None = None
+    for seg in segments:
+        text = " ".join(str(seg.get("text") or "").split())
+        if not text:
+            continue
+        speaker = _segment_speaker_label(seg)
+        end_time = seg.get("end_time")
+        if (
+            turns
+            and last_segment is not None
+            and turns[-1]["speaker"] == speaker
+            and _segment_gap(last_segment, seg) <= max_gap_seconds
+        ):
+            turn = turns[-1]
+            turn["text"] = f"{turn['text']} {text}"
+            if end_time is not None:
+                turn["end_time"] = end_time
+        else:
+            turns.append(
+                {
+                    "start_time": seg.get("start_time"),
+                    "end_time": end_time,
+                    "speaker": speaker,
+                    "text": text,
+                }
+            )
+        last_segment = seg
+    return turns
+
+
+def speaker_display_map(segments: list[dict[str, Any]]) -> dict[str, str]:
+    """Raw speaker key -> display label for every speaker present, sorted by key."""
+    mapping: dict[str, str] = {}
+    for seg in segments:
+        raw = seg.get("speaker")
+        if raw and raw not in mapping:
+            mapping[str(raw)] = _segment_speaker_label(seg) or str(raw)
+    return dict(sorted(mapping.items()))
+
+
+def _rounded_duration(value: object) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(round(float(value)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _canonical_frontmatter(
+    session: dict[str, Any],
+    segments: list[dict[str, Any]],
+    *,
+    source: str,
+    calendar_event: str | None,
+    attendees: list[str] | None,
+) -> list[str]:
+    lines = [
+        "---",
+        f"schema_version: {CANONICAL_SCHEMA_VERSION}",
+        f"session_id: {_yaml_scalar(session.get('id'))}",
+        f"title: {_yaml_scalar(session.get('name') or 'Session')}",
+        f"started_at: {_yaml_scalar(session.get('started_at'))}",
+        f"ended_at: {_yaml_scalar(session.get('stopped_at'))}",
+        f"duration_seconds: {_yaml_scalar(_rounded_duration(session.get('duration_seconds')))}",
+        f"source: {_yaml_scalar(source)}",
+        f"model: {_yaml_scalar(session.get('model'))}",
+        f"language: {_yaml_scalar(session.get('language'))}",
+    ]
+    if calendar_event:
+        lines.append(f"calendar_event: {_yaml_quote(calendar_event)}")
+    if attendees:
+        lines.append("attendees:")
+        lines.extend(f"  - {_yaml_quote(name)}" for name in attendees)
+    speakers = speaker_display_map(segments)
+    if speakers:
+        lines.append("speakers:")
+        lines.extend(
+            f"  {_yaml_quote(raw)}: {_yaml_quote(display)}"
+            for raw, display in speakers.items()
+        )
+    else:
+        lines.append("speakers: {}")
+    if session.get("audio_path"):
+        lines.append(f"audio_path: {_yaml_quote(session['audio_path'])}")
+    lines.append("---")
+    return lines
+
+
+def _canonical_transcript(segments: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = ["## Transcript", ""]
+    for turn in group_speaker_turns(segments):
+        stamp = format_turn_timestamp(turn["start_time"])
+        speaker = turn["speaker"]
+        heading = f"### {_single_line(speaker)} ({stamp})" if speaker else f"### ({stamp})"
+        lines.extend([heading, turn["text"], ""])
+    return lines
+
+
+def build_canonical_markdown(
+    session: dict[str, Any],
+    segments: list[dict[str, Any]],
+    *,
+    source: str = DEFAULT_SESSION_SOURCE,
+    calendar_event: str | None = None,
+    attendees: list[str] | None = None,
+) -> str:
+    """Render the agent-first Markdown v2 contract (YAML frontmatter + turns)."""
+    lines = _canonical_frontmatter(
+        session,
+        segments,
+        source=source,
+        calendar_event=calendar_event,
+        attendees=attendees,
+    )
+    lines.extend(["", f"# {_single_line(session.get('name') or 'Session')}", ""])
+    for heading, key in (("## Scratchpad", "user_notes"), ("## Notes", "notes_text")):
+        body = (session.get(key) or "").strip()
+        if body:
+            lines.extend([heading, "", body, ""])
+    lines.extend(_canonical_transcript(segments))
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def build_session_export_txt(

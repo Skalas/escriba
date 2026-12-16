@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
+from itertools import islice
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -114,6 +117,101 @@ def _create_speaker_labels_table(conn: sqlite3.Connection) -> None:
     )
 
 
+_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+    text,
+    session_id UNINDEXED,
+    segment_id UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS segments_fts_ai AFTER INSERT ON segments BEGIN
+    INSERT INTO segments_fts (rowid, text, session_id, segment_id)
+    VALUES (new.id, new.text, new.session_id, new.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS segments_fts_ad AFTER DELETE ON segments BEGIN
+    DELETE FROM segments_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS segments_fts_au AFTER UPDATE ON segments BEGIN
+    DELETE FROM segments_fts WHERE rowid = old.id;
+    INSERT INTO segments_fts (rowid, text, session_id, segment_id)
+    VALUES (new.id, new.text, new.session_id, new.id);
+END;
+"""
+
+
+def _create_segments_fts(conn: sqlite3.Connection) -> None:
+    """Create the FTS5 index over segment text plus its sync triggers."""
+    for statement in _FTS_SCHEMA.split(";\n\n"):
+        if statement.strip():
+            conn.execute(statement)
+
+
+def _backfill_segments_fts(conn: sqlite3.Connection) -> int:
+    """Index existing segments once when the FTS table is empty (legacy DBs)."""
+    if conn.execute("SELECT 1 FROM segments_fts LIMIT 1").fetchone():
+        return 0
+    if not conn.execute("SELECT 1 FROM segments LIMIT 1").fetchone():
+        return 0
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO segments_fts (rowid, text, session_id, segment_id) "
+            "SELECT id, text, session_id, id FROM segments"
+        )
+    logger.info("FTS backfill: indexed %d segment(s)", cursor.rowcount)
+    return cursor.rowcount
+
+
+_FTS_SNIPPET_TOKENS = 16
+_WORD_CHAR = re.compile(r"\w", re.UNICODE)
+
+
+def fts_match_expression(query: str) -> str:
+    """Turn free text into a safe FTS5 MATCH expression (implicit AND of terms).
+
+    Every whitespace-separated token is wrapped in double quotes (internal
+    quotes doubled), so FTS5 operators and punctuation (``-``, ``:``, ``*``,
+    ``OR``, ``NEAR``) are matched as plain text and never raise a syntax error.
+    Tokens without any word character are dropped. Returns ``""`` when nothing
+    searchable remains.
+    """
+    terms = [tok for tok in query.split() if _WORD_CHAR.search(tok)]
+    return " ".join('"' + tok.replace('"', '""') + '"' for tok in terms)
+
+
+def fold_text(value: str) -> str:
+    """Case- and accent-insensitive form used for title matching."""
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
+def normalize_since(since: str | None) -> str | None:
+    """Validate an ISO-8601 date/datetime and return it as a UTC ISO string.
+
+    Naive values are interpreted as UTC so they compare correctly against
+    ``sessions.started_at`` (stored as UTC ISO strings).
+
+    Raises:
+        ValueError: When ``since`` is not ISO-8601.
+    """
+    if since is None or not since.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(since.strip())
+    except ValueError as exc:
+        raise ValueError(f"since must be an ISO-8601 date or datetime (got {since!r})") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _title_matches(name: str | None, folded_terms: list[str]) -> bool:
+    folded_name = fold_text(name or "")
+    return all(term in folded_name for term in folded_terms)
+
+
 _MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (
         1,
@@ -143,6 +241,14 @@ _MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (
         6,
         lambda conn: _add_column_if_missing(conn, "sessions", "user_notes", "TEXT"),
+    ),
+    (
+        7,
+        lambda conn: _create_segments_fts(conn),
+    ),
+    (
+        8,
+        lambda conn: _add_column_if_missing(conn, "sessions", "source", "TEXT"),
     ),
 ]
 
@@ -185,7 +291,16 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
 class Database:
     """Thread-safe SQLite database for transcription history."""
 
-    def __init__(self, db_path: Path | None = None):
+    def __init__(self, db_path: Path | None = None, *, close_stale: bool = True):
+        """Open (and migrate) the session database.
+
+        Args:
+            db_path: SQLite file; defaults to Escriba's Application Support dir.
+            close_stale: Mark leftover ``active`` sessions completed. Only the
+                process that owns live recording (the menu bar app) may do
+                this; agent/CLI/watch processes pass False so they never end a
+                recording running in another process.
+        """
         if db_path is None:
             db_dir = _DEFAULT_DB_DIR
             db_dir.mkdir(parents=True, exist_ok=True)
@@ -205,7 +320,9 @@ class Database:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(_SCHEMA)
             _run_migrations(self._conn)
-            self._close_stale_sessions()
+            _backfill_segments_fts(self._conn)
+            if close_stale:
+                self._close_stale_sessions()
             relinked = self.relink_orphaned_audio()
             if relinked:
                 logger.info("Relinked audio for %d session(s) on startup", relinked)
@@ -221,6 +338,29 @@ class Database:
         if not path_str or path_str == ":memory:":
             return None
         return Path(db_path).parent / "audio"
+
+    def _managed_audio_dirs(self) -> list[Path]:
+        """Directories whose WAVs Escriba itself recorded and may delete."""
+        dirs = [_DEFAULT_DB_DIR / "audio", _LEGACY_DB_DIR / "audio"]
+        own = self._audio_dir()
+        if own is not None:
+            dirs.append(own)
+        return dirs
+
+    def _is_managed_audio(self, audio_file: Path) -> bool:
+        """True only when ``audio_file`` resolves strictly inside a managed audio dir."""
+        try:
+            resolved = audio_file.resolve()
+        except OSError:
+            return False
+        for directory in self._managed_audio_dirs():
+            try:
+                root = directory.resolve()
+            except OSError:
+                continue
+            if resolved != root and root in resolved.parents:
+                return True
+        return False
 
     @staticmethod
     def _is_missing_audio_path(audio_path: str | None) -> bool:
@@ -372,6 +512,94 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_latest_session(self) -> dict | None:
+        """Return the most recently started session, or None when empty."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+            return self.get_session(row["id"]) if row else None
+
+    def list_sessions_filtered(
+        self,
+        *,
+        limit: int = 20,
+        since: str | None = None,
+        query: str | None = None,
+        status: str | None = None,
+    ) -> list[dict]:
+        """List sessions newest first, filtered by start time, title and status.
+
+        ``query`` matches every whitespace-separated term against the session
+        title, case- and accent-insensitively.
+
+        Raises:
+            ValueError: When ``since`` is not ISO-8601.
+        """
+        clauses: list[str] = []
+        params: list[object] = []
+        since_utc = normalize_since(since)
+        if since_utc:
+            clauses.append("s.started_at >= ?")
+            params.append(since_utc)
+        if status:
+            clauses.append("s.status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT s.*, (SELECT COUNT(*) FROM segments WHERE session_id = s.id) "
+                f"AS segment_count FROM sessions s {where}ORDER BY s.started_at DESC",
+                params,
+            ).fetchall()
+        folded_terms = fold_text(query or "").split()
+        matches = (dict(r) for r in rows if _title_matches(r["name"], folded_terms))
+        return list(islice(matches, max(limit, 0)))
+
+    def create_completed_session(
+        self,
+        name: str,
+        *,
+        started_at: str,
+        stopped_at: str,
+        duration_seconds: float,
+        segments: list[dict],
+        source: str,
+        audio_path: str | None = None,
+        model: str | None = None,
+        language: str | None = None,
+        backend: str | None = None,
+    ) -> str:
+        """Insert a finished session and its segments in one transaction."""
+        session_id = str(uuid.uuid4())
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO sessions (id, name, started_at, stopped_at, "
+                "duration_seconds, model, language, backend, status, audio_path, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)",
+                (
+                    session_id,
+                    name,
+                    started_at,
+                    stopped_at,
+                    duration_seconds,
+                    model,
+                    language,
+                    backend,
+                    audio_path,
+                    source,
+                ),
+            )
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO segments (session_id, start_time, end_time, text, speaker) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    (session_id, s.get("start"), s.get("end"), s.get("text", ""), s.get("speaker"))
+                    for s in segments
+                ],
+            )
+        return session_id
+
     def get_segment(self, segment_id: int) -> dict | None:
         with self._lock:
             row = self._conn.execute(
@@ -431,6 +659,24 @@ class Database:
                     (session_id, speaker_key, display_name.strip()),
                 )
             self._conn.commit()
+
+    def set_speaker_labels(self, session_id: str, mapping: dict[str, str]) -> None:
+        """Apply several speaker renames atomically (blank name clears a label)."""
+        with self._lock, self._conn:
+            for speaker_key, display_name in mapping.items():
+                if display_name.strip():
+                    self._conn.execute(
+                        "INSERT INTO speaker_labels (session_id, speaker_key, display_name) "
+                        "VALUES (?, ?, ?) "
+                        "ON CONFLICT(session_id, speaker_key) DO UPDATE SET "
+                        "display_name = excluded.display_name",
+                        (session_id, speaker_key, display_name.strip()),
+                    )
+                else:
+                    self._conn.execute(
+                        "DELETE FROM speaker_labels WHERE session_id = ? AND speaker_key = ?",
+                        (session_id, speaker_key),
+                    )
 
     def list_speakers(self, session_id: str) -> list[dict]:
         """
@@ -557,6 +803,106 @@ class Database:
 
         return merged[:limit]
 
+    def search_fts(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        since: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict]:
+        """Ranked full-text search over segments (FTS5/bm25) plus session titles.
+
+        Segment hits come first, ordered by ``bm25``. Sessions whose title
+        matches every term but had no segment hit are appended as title hits
+        (``segment_id`` is None). Matching is case- and accent-insensitive.
+
+        Raises:
+            ValueError: When ``since`` is not ISO-8601.
+        """
+        expression = fts_match_expression(query)
+        if not expression or limit <= 0:
+            return []
+        clauses = ["segments_fts MATCH ?"]
+        params: list[object] = [expression]
+        since_utc = normalize_since(since)
+        if since_utc:
+            clauses.append("sess.started_at >= ?")
+            params.append(since_utc)
+        if session_id:
+            clauses.append("seg.session_id = ?")
+            params.append(session_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT seg.id AS segment_id, seg.session_id, seg.start_time, seg.text, "
+                "       COALESCE(lbl.display_name, seg.speaker) AS speaker, "
+                "       sess.name AS session_title, sess.started_at, "
+                f"       snippet(segments_fts, 0, '**', '**', '…', {_FTS_SNIPPET_TOKENS}) "
+                "       AS snippet "
+                "FROM segments_fts "
+                "JOIN segments seg ON seg.id = segments_fts.rowid "
+                "JOIN sessions sess ON sess.id = seg.session_id "
+                "LEFT JOIN speaker_labels lbl "
+                "       ON lbl.session_id = seg.session_id AND lbl.speaker_key = seg.speaker "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY bm25(segments_fts) ASC, sess.started_at DESC, seg.start_time ASC "
+                "LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+            hits = [dict(r) for r in rows]
+            if len(hits) < limit:
+                hits.extend(
+                    self._title_hits(
+                        query,
+                        since_utc=since_utc,
+                        session_id=session_id,
+                        exclude={h["session_id"] for h in hits},
+                    )
+                )
+        return hits[:limit]
+
+    def _title_hits(
+        self,
+        query: str,
+        *,
+        since_utc: str | None,
+        session_id: str | None,
+        exclude: set[str],
+    ) -> list[dict]:
+        """Title-only hits for sessions with no matching segment. Caller holds lock."""
+        folded_terms = fold_text(
+            " ".join(tok for tok in query.split() if _WORD_CHAR.search(tok))
+        ).split()
+        if not folded_terms:
+            return []
+        clauses: list[str] = []
+        params: list[object] = []
+        if since_utc:
+            clauses.append("started_at >= ?")
+            params.append(since_utc)
+        if session_id:
+            clauses.append("id = ?")
+            params.append(session_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT id, name, started_at FROM sessions {where}ORDER BY started_at DESC",
+            params,
+        ).fetchall()
+        return [
+            {
+                "segment_id": None,
+                "session_id": row["id"],
+                "start_time": None,
+                "text": "",
+                "speaker": None,
+                "session_title": row["name"],
+                "started_at": row["started_at"],
+                "snippet": row["name"],
+            }
+            for row in rows
+            if row["id"] not in exclude and _title_matches(row["name"], folded_terms)
+        ]
+
     def delete_segments(self, session_id: str):
         with self._lock:
             self._conn.execute(
@@ -604,7 +950,11 @@ class Database:
             ).fetchone()
             if row and row["audio_path"]:
                 audio_file = Path(row["audio_path"])
-                if audio_file.exists():
+                if not self._is_managed_audio(audio_file):
+                    logger.warning(
+                        "Not deleting audio outside Escriba's audio dir: %s", audio_file
+                    )
+                elif audio_file.exists():
                     audio_file.unlink()
                     logger.info("Deleted audio file: %s", audio_file)
             self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
