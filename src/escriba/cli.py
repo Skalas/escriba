@@ -70,6 +70,10 @@ def _main_callback(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if ctx.invoked_subcommand in CONFIG_TOLERANT_COMMANDS:
+        # doctor/setup diagnose or repair a broken config themselves.
+        ctx.obj = {"config": None, "config_path": config}
+        return
     cfg = AppConfig.load(config)
     ctx.obj = {"config": cfg}
 
@@ -711,6 +715,11 @@ def cmd_export(
 
     for path in _run_agent_query(ctx, export):
         print(path)
+
+
+from escriba.cli_onboarding import CONFIG_TOLERANT_COMMANDS, register_onboarding_commands  # noqa: E402
+
+register_onboarding_commands(app)
 
 
 def main() -> None:
