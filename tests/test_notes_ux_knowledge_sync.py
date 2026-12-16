@@ -12,7 +12,7 @@ import escriba.app.session as session_module
 from escriba.app.database import MERGED_NOTES_SEPARATOR, Database
 from escriba.app.server import AppState, _Handler
 from escriba.app.session import NOTES_MAX_TOKENS, TranscriptionSession
-from escriba.config import AppConfig
+from escriba.config import AppConfig, KnowledgeStoreConfig, KnowledgeStoreScriptConfig
 from escriba.knowledge.export_worker import run_knowledge_store_export
 from escriba.knowledge.local_markdown import LocalMarkdownAdapter
 from escriba.transcribe.formats import (
@@ -326,9 +326,25 @@ def test_export_worker_exports_notes_only_session(db: Database) -> None:
     sid = db.create_session(name="Notes only")
     db.save_user_notes(sid, "jotted")
     adapter = MagicMock()
-    with patch("escriba.knowledge.factory.get_knowledge_store", return_value=adapter):
+    with patch("escriba.knowledge.factory.get_markdown_adapter", return_value=adapter):
         assert run_knowledge_store_export(db, sid, AppConfig()) is True
+    adapter.write.assert_called_once()
+
+
+def test_export_worker_runs_non_markdown_legacy_store(db: Database) -> None:
+    sid = db.create_session(name="Notes only")
+    db.save_user_notes(sid, "jotted")
+    adapter = MagicMock()
+    cfg = AppConfig(
+        knowledge_store=KnowledgeStoreConfig(
+            provider="custom-script",
+            custom_script=KnowledgeStoreScriptConfig(path="hook.sh"),
+        )
+    )
+    with patch("escriba.knowledge.factory.get_knowledge_store", return_value=adapter):
+        assert run_knowledge_store_export(db, sid, cfg) is True
     adapter.export.assert_called_once()
+    assert adapter.export.call_args.kwargs["markdown_path"] is not None
 
 
 def test_local_markdown_removes_stale_export_on_rename(tmp_path: Path) -> None:
@@ -337,12 +353,15 @@ def test_local_markdown_removes_stale_export_on_rename(tmp_path: Path) -> None:
     unrelated = tmp_path / "Other_99999999.md"
     unrelated.write_text("keep")
 
+    legacy_name = tmp_path / "Session 2026-01-01_abcdef12.md"
+    legacy_name.write_text("pre-v2 export")
+
     adapter.export(session, None, None, [])
     adapter.export({**session, "name": "Planning"}, None, None, [])
 
     assert sorted(p.name for p in tmp_path.glob("*.md")) == [
         "Other_99999999.md",
-        "Planning_abcdef12.md",
+        "planning_abcdef12.md",
     ]
 
 

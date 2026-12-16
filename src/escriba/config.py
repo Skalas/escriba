@@ -28,8 +28,9 @@ MLX_AUDIO_BACKEND = "mlx-audio"
 DEFAULT_WHISPER_MODEL_SIZE = "medium"
 VALID_AUDIO_SOURCES: frozenset[str] = frozenset({"system", "mic", "both"})
 VALID_KNOWLEDGE_PROVIDERS: frozenset[str] = frozenset(
-    {"local-markdown", "webhook", "custom-script"}
+    {"local-markdown", "webhook", "custom-script", "none"}
 )
+DEFAULT_MARKDOWN_DIR = "~/Documents/Escriba"
 
 
 class ConfigValidationError(ValueError):
@@ -362,7 +363,7 @@ class AutoRecordConfig:
 
 @dataclass(frozen=True)
 class KnowledgeStoreMdConfig:
-    output_dir: str = "~/Documents/Escriba"
+    output_dir: str = DEFAULT_MARKDOWN_DIR
     template: str = "default"
 
 
@@ -390,6 +391,38 @@ class KnowledgeStoreConfig:
     custom_script: KnowledgeStoreScriptConfig = field(
         default_factory=KnowledgeStoreScriptConfig
     )
+
+
+@dataclass(frozen=True)
+class OutputConfig:
+    """Canonical Markdown v2 export written after every finished session."""
+
+    markdown_dir: str = DEFAULT_MARKDOWN_DIR
+    auto_export_markdown: bool = True
+
+
+@dataclass(frozen=True)
+class HooksConfig:
+    """Post-session hooks run alongside the Markdown export (both optional).
+
+    ``on_session_complete_script`` must live under
+    ``knowledge_store.custom-script.scripts_dir``; the webhook must be HTTPS.
+    """
+
+    on_session_complete_script: str = ""
+    on_session_complete_webhook: str = ""
+    # Env var holding the hook webhook's Bearer token; empty = no Authorization
+    # header (the legacy knowledge_store token is never reused).
+    on_session_complete_webhook_auth_env: str = ""
+
+
+@dataclass(frozen=True)
+class IngestConfig:
+    """Watch-folder ingestion of external audio (e.g. iPhone voice memos)."""
+
+    watch_dir: str = ""
+    enabled: bool = False
+    archive_processed: bool = True
 
 
 @dataclass(frozen=True)
@@ -511,6 +544,9 @@ class AppConfig:
     local_llm: LocalLLMConfig = field(default_factory=LocalLLMConfig)
     prompts: PromptsConfig = field(default_factory=PromptsConfig)
     knowledge_store: KnowledgeStoreConfig = field(default_factory=KnowledgeStoreConfig)
+    output: OutputConfig = field(default_factory=OutputConfig)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
+    ingest: IngestConfig = field(default_factory=IngestConfig)
 
     config_path: Path | None = None
 
@@ -609,6 +645,7 @@ class AppConfig:
                 "knowledge_store.custom-script.timeout_seconds must be "
                 f"<= {EXPORT_TIMEOUT_CAP_SECONDS:g}"
             )
+        self._validate_agent_first_sections()
         from escriba.calendar.apple_calendar import is_safe_calendar_name  # noqa: PLC0415
 
         for name in self.calendar.calendars:
@@ -616,6 +653,53 @@ class AppConfig:
                 raise ConfigValidationError(
                     f"calendar.calendars contains an invalid name: {name!r}"
                 )
+
+    def _validate_agent_first_sections(self) -> None:
+        """Validate ``[output]``, ``[hooks]`` and ``[ingest]``."""
+        from escriba.knowledge.custom_script import (  # noqa: PLC0415
+            CustomScriptPathError,
+            validate_script_path_config,
+        )
+        from escriba.knowledge.url_safety import (  # noqa: PLC0415
+            WebhookUrlError,
+            validate_webhook_auth_env,
+            validate_webhook_url,
+        )
+
+        if self.output.auto_export_markdown and not self.output.markdown_dir.strip():
+            raise ConfigValidationError(
+                "output.markdown_dir is required when output.auto_export_markdown is true"
+            )
+        script = self.hooks.on_session_complete_script.strip()
+        if script:
+            try:
+                validate_script_path_config(
+                    script, self.knowledge_store.custom_script.scripts_dir
+                )
+            except CustomScriptPathError as exc:
+                raise ConfigValidationError(
+                    f"hooks.on_session_complete_script: {exc}"
+                ) from exc
+        webhook = self.hooks.on_session_complete_webhook.strip()
+        if webhook:
+            try:
+                validate_webhook_url(webhook)
+            except WebhookUrlError as exc:
+                raise ConfigValidationError(
+                    f"hooks.on_session_complete_webhook: {exc}"
+                ) from exc
+        hook_auth_env = self.hooks.on_session_complete_webhook_auth_env.strip()
+        if hook_auth_env:
+            try:
+                validate_webhook_auth_env(hook_auth_env)
+            except WebhookUrlError as exc:
+                raise ConfigValidationError(
+                    f"hooks.on_session_complete_webhook_auth_env: {exc}"
+                ) from exc
+        if self.ingest.enabled and not self.ingest.watch_dir.strip():
+            raise ConfigValidationError(
+                "ingest.watch_dir is required when ingest.enabled is true"
+            )
 
     @classmethod
     def load(
@@ -842,7 +926,7 @@ class AppConfig:
         ks_md_output_dir = _get_toml_str(ks_md_section, "output_dir")
         ks_md_template = _get_toml_str(ks_md_section, "template")
         ks_md_cfg = KnowledgeStoreMdConfig(
-            output_dir=ks_md_output_dir if ks_md_output_dir is not None else "~/Documents/Escriba",
+            output_dir=ks_md_output_dir if ks_md_output_dir is not None else DEFAULT_MARKDOWN_DIR,
             template=ks_md_template if ks_md_template is not None else "default",
         )
         ks_webhook_section = _get_section(ks_section, "webhook")
@@ -870,6 +954,10 @@ class AppConfig:
             custom_script=ks_script_cfg,
         )
 
+        output_cfg, hooks_cfg, ingest_cfg = _load_agent_first_sections(
+            toml_data, legacy_markdown_dir=ks_md_output_dir
+        )
+
         cfg = cls(
             audio=audio_cfg,
             streaming=streaming_cfg,
@@ -882,10 +970,52 @@ class AppConfig:
             local_llm=local_llm_cfg,
             prompts=prompts_cfg,
             knowledge_store=ks_cfg,
+            output=output_cfg,
+            hooks=hooks_cfg,
+            ingest=ingest_cfg,
             config_path=resolved_path,
         )
         cfg.validate()
         return cfg
+
+
+def _load_agent_first_sections(
+    toml_data: dict[str, Any], *, legacy_markdown_dir: str | None
+) -> tuple[OutputConfig, HooksConfig, IngestConfig]:
+    """Parse ``[output]``, ``[hooks]`` and ``[ingest]``.
+
+    Without an explicit ``output.markdown_dir``, a legacy
+    ``knowledge_store.local-markdown.output_dir`` keeps being honored.
+    """
+    output_section = _get_section(toml_data, "output")
+    markdown_dir = _get_toml_str(output_section, "markdown_dir")
+    auto_export = _get_toml_bool(output_section, "auto_export_markdown")
+    output_cfg = OutputConfig(
+        markdown_dir=markdown_dir or legacy_markdown_dir or DEFAULT_MARKDOWN_DIR,
+        auto_export_markdown=True if auto_export is None else auto_export,
+    )
+    hooks_section = _get_section(toml_data, "hooks")
+    hooks_cfg = HooksConfig(
+        on_session_complete_script=_get_toml_str(hooks_section, "on_session_complete_script")
+        or "",
+        on_session_complete_webhook=_get_toml_str(
+            hooks_section, "on_session_complete_webhook"
+        )
+        or "",
+        on_session_complete_webhook_auth_env=_get_toml_str(
+            hooks_section, "on_session_complete_webhook_auth_env"
+        )
+        or "",
+    )
+    ingest_section = _get_section(toml_data, "ingest")
+    ingest_enabled = _get_toml_bool(ingest_section, "enabled")
+    archive = _get_toml_bool(ingest_section, "archive_processed")
+    ingest_cfg = IngestConfig(
+        watch_dir=_get_toml_str(ingest_section, "watch_dir") or "",
+        enabled=bool(ingest_enabled),
+        archive_processed=True if archive is None else archive,
+    )
+    return output_cfg, hooks_cfg, ingest_cfg
 
 
 def save_config_to_toml(config_dict: dict[str, Any], path: Path) -> None:
@@ -1032,5 +1162,21 @@ def config_to_dict(cfg: AppConfig) -> dict[str, Any]:
                 "scripts_dir": cfg.knowledge_store.custom_script.scripts_dir,
                 "timeout_seconds": cfg.knowledge_store.custom_script.timeout_seconds,
             },
+        },
+        "output": {
+            "markdown_dir": cfg.output.markdown_dir,
+            "auto_export_markdown": cfg.output.auto_export_markdown,
+        },
+        "hooks": {
+            "on_session_complete_script": cfg.hooks.on_session_complete_script,
+            "on_session_complete_webhook": cfg.hooks.on_session_complete_webhook,
+            "on_session_complete_webhook_auth_env": (
+                cfg.hooks.on_session_complete_webhook_auth_env
+            ),
+        },
+        "ingest": {
+            "watch_dir": cfg.ingest.watch_dir,
+            "enabled": cfg.ingest.enabled,
+            "archive_processed": cfg.ingest.archive_processed,
         },
     }

@@ -6,24 +6,26 @@ import queue
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import TYPE_CHECKING, Iterable, Optional
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from escriba.app.ingestion import SUPPORTED_EXTENSIONS, ingest_audio_file
+from escriba.mcp.errors import AudioFileValidationError
 from escriba.transcribe.whisper import TranscriptionError, transcribe_file
 
+if TYPE_CHECKING:
+    from escriba.app.database import Database
+    from escriba.config import AppConfig
 
-SUPPORTED_EXTENSIONS = {
-    ".wav",
-    ".mp3",
-    ".m4a",
-    ".flac",
-    ".aac",
-    ".ogg",
-    ".mp4",
-}
+__all__ = ["SUPPORTED_EXTENSIONS", "watch_folder", "wait_for_queue_empty"]
+
+ARCHIVE_DIRNAME = "archive"
+WATCH_FOLDER_SOURCE = "watch_folder"
 
 LOGGER = logging.getLogger("escriba.watch")
 
@@ -98,7 +100,18 @@ def watch_folder(
     extensions: Optional[Iterable[str]] = None,
     stop_event: Optional[threading.Event] = None,
     skip_stability_check: bool = False,
+    *,
+    db: "Database | None" = None,
+    config: "AppConfig | None" = None,
+    archive_processed: bool = False,
 ) -> tuple[queue.Queue[Path], threading.Thread]:
+    """Watch ``input_dir`` and transcribe new audio files.
+
+    With ``db`` and ``config`` each file goes through ``ingest_audio_file``
+    (session + canonical Markdown + hooks) and, when ``archive_processed``,
+    is moved into ``input_dir/archive/``. Otherwise the legacy Whisper CLI
+    path writes loose transcripts into ``output_dir``.
+    """
     input_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     stop_event = stop_event or threading.Event()
@@ -114,10 +127,13 @@ def watch_folder(
     completed = _BoundedProcessedSet(_get_watch_processed_max())
     active: set[Path] = set()
     lock = threading.Lock()
+    ingest: Callable[[Path], bool] | None = None
+    if db is not None and config is not None:
+        ingest = _make_ingest_handler(db, config, watch_root, archive_processed)
 
     def enqueue_path(raw_path: Path) -> None:
         resolved = _resolve_under_input_dir(raw_path, watch_root)
-        if resolved is None:
+        if resolved is None or resolved.parent != watch_root:
             return
         if resolved.suffix.lower() not in normalized_ext:
             return
@@ -151,6 +167,7 @@ def watch_folder(
                     output_dir,
                     combined_transcript,
                     skip_stability_check=skip_stability_check,
+                    ingest=ingest,
                 )
             finally:
                 with lock:
@@ -262,12 +279,54 @@ def _wait_for_stable_file(
     LOGGER.warning("File did not stabilize in time: %s", path)
 
 
+def _archive_destination(path: Path, archive_dir: Path) -> Path:
+    """Non-clobbering destination inside ``archive_dir``."""
+    destination = archive_dir / path.name
+    if destination.exists():
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        destination = archive_dir / f"{path.stem}.{stamp}{path.suffix}"
+    return destination
+
+
+def _archive_file(path: Path, watch_root: Path) -> None:
+    archive_dir = watch_root / ARCHIVE_DIRNAME
+    try:
+        archive_dir.mkdir(exist_ok=True)
+        destination = _archive_destination(path, archive_dir)
+        path.rename(destination)
+        LOGGER.info("Archived %s -> %s", path.name, destination)
+    except OSError:
+        LOGGER.warning("Could not archive %s", path, exc_info=True)
+
+
+def _make_ingest_handler(
+    db: "Database", config: "AppConfig", watch_root: Path, archive_processed: bool
+) -> Callable[[Path], bool]:
+    """Build the per-file ingestion step used by the worker thread."""
+
+    def ingest(path: Path) -> bool:
+        try:
+            result = ingest_audio_file(
+                path, db=db, config=config, source=WATCH_FOLDER_SOURCE
+            )
+        except AudioFileValidationError as exc:
+            LOGGER.error("Skipping %s: %s", path.name, exc)
+            return False
+        LOGGER.info("Ingested %s as session %s", path.name, result["session_id"])
+        if archive_processed:
+            _archive_file(path, watch_root)
+        return True
+
+    return ingest
+
+
 def _process_watch_path(
     path: Path,
     output_dir: Path,
     combined_transcript: Optional[Path],
     *,
     skip_stability_check: bool,
+    ingest: Callable[[Path], bool] | None = None,
 ) -> bool:
     """Process one queued file.
 
@@ -278,6 +337,8 @@ def _process_watch_path(
         LOGGER.info("Processing file: %s", path)
         if not skip_stability_check:
             _wait_for_stable_file(path)
+        if ingest is not None:
+            return ingest(path)
         return _retry_transcribe(path, output_dir, combined_transcript)
     except Exception:
         LOGGER.error(

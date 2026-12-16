@@ -6,7 +6,9 @@ import socket
 from urllib.parse import urlparse
 
 # Env vars permitted to supply webhook Bearer tokens (blocks GEMINI_/ANTHROPIC_/etc.).
-VALID_WEBHOOK_AUTH_ENV: frozenset[str] = frozenset({"ESCRIBA_WEBHOOK_TOKEN"})
+VALID_WEBHOOK_AUTH_ENV: frozenset[str] = frozenset(
+    {"ESCRIBA_WEBHOOK_TOKEN", "ESCRIBA_HOOK_WEBHOOK_TOKEN"}
+)
 
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("0.0.0.0/8"),

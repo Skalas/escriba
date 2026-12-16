@@ -75,6 +75,7 @@ class CustomScriptAdapter(KnowledgeStore):
         summary_json: dict[str, Any] | None,
         audio_path: Path | None,
         segments: list[dict[str, Any]] | None = None,
+        markdown_path: Path | None = None,
     ) -> None:
         if not self._script_path:
             logger.warning("KnowledgeStore custom-script: path is empty; skipping export")
@@ -84,7 +85,9 @@ class CustomScriptAdapter(KnowledgeStore):
         except CustomScriptPathError as exc:
             logger.error("KnowledgeStore custom-script: %s", exc)
             return
-        payload = build_export_payload(session, summary_json, audio_path, segments)
+        payload = build_export_payload(
+            session, summary_json, audio_path, segments, markdown_path
+        )
         try:
             completed = subprocess.run(
                 [str(script)],
