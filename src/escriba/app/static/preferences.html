@@ -482,7 +482,6 @@ const state = {
   configPath: "",
   scriptsDir: "",
   allowlist: [],
-  active: false,
   busy: false,
   saveQueued: false,
   justSaved: false,
@@ -673,7 +672,7 @@ function paintBanner() {
     banner.appendChild(open);
     return;
   }
-  if (state.active || state.busy) {
+  if (state.busy) {
     banner.hidden = false;
     banner.textContent = "Recording in progress — changes will wait until recording stops";
     return;
@@ -689,17 +688,17 @@ function paintFooter() {
   const btn = $("save-btn");
   btn.disabled = blocked || state.saveQueued || !dirty;
   if (state.saveQueued) btn.textContent = "Queued…";
-  else if ((state.active || state.busy) && !blocked) btn.textContent = "Queue Save";
+  else if (state.busy && !blocked) btn.textContent = "Queue Save";
   else btn.textContent = "Save Changes";
   const status = $("save-status");
   if (state.lastError) status.textContent = state.lastError;
   else if (state.saveQueued) status.textContent = "Queued — will save when recording ends";
-  else if ((state.active || state.busy) && dirty) status.textContent = "Recording active — save paused";
+  else if (state.busy && dirty) status.textContent = "Recording active — save paused";
   else if (dirty) status.textContent = "Unsaved changes";
   else if (state.justSaved) status.textContent = "Saved";
   else status.textContent = "All changes saved";
-  $("rec-dot").classList.toggle("on", !!(state.active || state.busy));
-  $("rec-label").textContent = state.active || state.busy ? "Recording" : "Idle";
+  $("rec-dot").classList.toggle("on", !!state.busy);
+  $("rec-label").textContent = state.busy ? "Recording" : "Idle";
 }
 
 function refresh() {
@@ -752,49 +751,83 @@ function applyConfig(config) {
   paintLangWarn();
 }
 
+function changed(left, right) {
+  return JSON.stringify(left) !== JSON.stringify(right);
+}
+
 function buildPayload(form) {
-  const auto = form.auto === "off"
-    ? {enabled: false}
-    : {enabled: true, start_mode: form.auto};
-  const payload = {
-    audio: {
-      audio_source: form.audio_source,
-      keep_bluetooth_playback: form.keep_bt,
-      mic_boost: form.mic_boost,
-    },
-    streaming: {
-      backend: form.backend,
-      model_size: form.model,
-      language: form.language,
-      chunk_duration: form.chunk,
-      vad_enabled: form.vad_enabled,
-    },
-    speaker: {mode: form.speaker, threshold: state.threshold},
-    auto_record: auto,
-    output: {markdown_dir: form.markdown_dir, auto_export_markdown: form.auto_export},
-    hooks: {
-      on_session_complete_script: form.hook_script,
-      on_session_complete_webhook: form.webhook,
-      on_session_complete_webhook_auth_env: form.webhook_auth,
-    },
-    ingest: {
-      watch_dir: form.watch_dir,
-      enabled: form.ingest_enabled,
-      archive_processed: form.ingest_archive,
-    },
-    vad: {min_silence_ms: form.vad_silence, threshold: form.vad_threshold},
-    whisper: {
-      condition_on_previous_text: form.whisper_cond,
-      no_speech_threshold: form.no_speech,
-      compression_ratio_threshold: form.compression,
-      logprob_threshold: form.logprob,
-    },
-  };
-  if (state.calendarsOk && state.selectable > 0 && (form.calendarDirty || form.calendars.length > 0)) {
-    if (form.calendarDirty && form.calendars.length === 0) {
-      throw new Error("Select at least one calendar");
-    }
-    if (form.calendarDirty) payload.calendar = {calendars: form.calendars};
+  const base = state.snapshot ? JSON.parse(state.snapshot) : {};
+  const payload = {};
+  const audio = {};
+  if (changed(form.audio_source, base.audio_source)) audio.audio_source = form.audio_source;
+  if (changed(form.keep_bt, base.keep_bt)) audio.keep_bluetooth_playback = form.keep_bt;
+  if (changed(form.mic_boost, base.mic_boost)) audio.mic_boost = form.mic_boost;
+  if (Object.keys(audio).length) payload.audio = audio;
+
+  const streaming = {};
+  if (changed(form.backend, base.backend) || changed(form.model, base.model)) {
+    streaming.backend = form.backend;
+    streaming.model_size = form.model;
+  }
+  if (changed(form.language, base.language)) streaming.language = form.language;
+  if (changed(form.chunk, base.chunk)) streaming.chunk_duration = form.chunk;
+  if (changed(form.vad_enabled, base.vad_enabled)) streaming.vad_enabled = form.vad_enabled;
+  if (Object.keys(streaming).length) payload.streaming = streaming;
+
+  if (changed(form.speaker, base.speaker)) {
+    payload.speaker = {mode: form.speaker, threshold: state.threshold};
+  }
+  if (changed(form.auto, base.auto)) {
+    payload.auto_record = form.auto === "off"
+      ? {enabled: false}
+      : {enabled: true, start_mode: form.auto};
+  }
+  if (changed(form.markdown_dir, base.markdown_dir) || changed(form.auto_export, base.auto_export)) {
+    payload.output = {
+      markdown_dir: form.markdown_dir,
+      auto_export_markdown: form.auto_export,
+    };
+  }
+
+  const hooks = {};
+  if (changed(form.hook_script, base.hook_script)) {
+    hooks.on_session_complete_script = form.hook_script;
+  }
+  if (changed(form.webhook, base.webhook)) hooks.on_session_complete_webhook = form.webhook;
+  if (changed(form.webhook_auth, base.webhook_auth)) {
+    hooks.on_session_complete_webhook_auth_env = form.webhook_auth;
+  }
+  if (Object.keys(hooks).length) payload.hooks = hooks;
+
+  const ingest = {};
+  if (changed(form.watch_dir, base.watch_dir) || changed(form.ingest_enabled, base.ingest_enabled)) {
+    ingest.watch_dir = form.watch_dir;
+    ingest.enabled = form.ingest_enabled;
+  }
+  if (changed(form.ingest_archive, base.ingest_archive)) {
+    ingest.archive_processed = form.ingest_archive;
+  }
+  if (Object.keys(ingest).length) payload.ingest = ingest;
+
+  const vad = {};
+  if (changed(form.vad_silence, base.vad_silence)) vad.min_silence_ms = form.vad_silence;
+  if (changed(form.vad_threshold, base.vad_threshold)) vad.threshold = form.vad_threshold;
+  if (Object.keys(vad).length) payload.vad = vad;
+
+  const whisper = {};
+  if (changed(form.whisper_cond, base.whisper_cond)) {
+    whisper.condition_on_previous_text = form.whisper_cond;
+  }
+  if (changed(form.no_speech, base.no_speech)) whisper.no_speech_threshold = form.no_speech;
+  if (changed(form.compression, base.compression)) {
+    whisper.compression_ratio_threshold = form.compression;
+  }
+  if (changed(form.logprob, base.logprob)) whisper.logprob_threshold = form.logprob;
+  if (Object.keys(whisper).length) payload.whisper = whisper;
+
+  if (form.calendarDirty && state.calendarsOk && state.selectable > 0) {
+    if (form.calendars.length === 0) throw new Error("Select at least one calendar");
+    payload.calendar = {calendars: form.calendars};
   }
   Object.keys(form.sets).forEach((key) => {
     if (form.sets[key]) payload[key] = form.sets[key];
@@ -832,7 +865,7 @@ async function save(fromQueue) {
     const code = err.errorCode || "";
     if (err.status === 409 && code === "recording_active") {
       state.saveQueued = true;
-      state.active = true;
+      state.busy = true;
       state.lastError = "";
       paintBanner();
       paintFooter();
@@ -853,7 +886,7 @@ async function save(fromQueue) {
 
 function onSaveClick() {
   if (state.configError || state.saveQueued || !isDirty()) return;
-  if (state.active || state.busy) {
+  if (state.busy) {
     state.saveQueued = true;
     state.lastError = "";
     paintFooter();
@@ -1045,9 +1078,8 @@ async function loadDoctor() {
 async function pollStatus() {
   if (document.hidden) return;
   try {
-    const data = await api("/api/status");
-    state.active = !!data.is_active;
-    state.busy = !!data.busy;
+    const data = await api("/api/status?peek=1");
+    state.busy = Boolean(data.busy || data.is_active);
     if (state.saveQueued && data.is_active === false && !data.busy) {
       state.saveQueued = false;
       await save(true);
