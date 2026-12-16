@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from escriba.app.model_download import (
     DownloadAlreadyInProgress,
@@ -283,7 +283,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/preferences":
                 self._serve_file("preferences.html", "text/html")
             elif path == "/api/status":
-                self._respond(self._get_status())
+                raw_peek = parse_qs(parsed.query).get("peek", [""])[0]
+                peek = raw_peek.lower() in {"1", "true", "yes"}
+                self._respond(self._get_status(peek=peek))
             elif path == "/api/version":
                 self._respond(self._get_version())
             elif path == "/api/config":
@@ -448,6 +450,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(content)
 
@@ -539,7 +543,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # --- API handlers ---
 
-    def _get_status(self) -> dict:
+    def _get_status(self, peek: bool = False) -> dict:
         with self.app_state._lock:
             session = self.app_state.session
             start_busy = self.app_state._start_in_progress
@@ -548,12 +552,13 @@ class _Handler(BaseHTTPRequestHandler):
                 status = {"ok": True, **session.get_status()}
                 # A finished session's error is reported once; keeping it would
                 # pin the preferences banner open for the rest of the app's life.
-                if not session.is_active and status.get("error"):
+                # peek leaves that one-shot for escriba mcp recording_control(status).
+                if not session.is_active and status.get("error") and not peek:
                     status["error"] = session.consume_error()
                 # W1: peek while recording so one-shot warnings (direct, mic_fallback)
                 # survive status calls that do not render the warning field; pop only
                 # when the session has stopped (re-armed warnings reset in stop() anyway).
-                if session.is_active:
+                if session.is_active or peek:
                     warning_item = session.peek_warning_item()
                 else:
                     warning_item = session.consume_warning_item()
