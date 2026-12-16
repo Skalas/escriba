@@ -27,6 +27,9 @@ uv run escriba app
 - `uv run escriba daemon start` — start background transcription daemon
 - `uv run escriba watch-folder` — auto-transcribe new audio files in a folder
 - `uv run escriba create-issues` — create GitHub issues from transcript
+- `uv run escriba mcp` — stdio MCP server for agents (7 tools + `escriba://sessions/...` resources)
+- `uv run escriba sessions|show <id|latest>|search <q>|transcribe <file>` — agent CLI (`--json`)
+- `uv run escriba export [--all | <id>] [--output-dir DIR]` — rebuild canonical Markdown from SQLite
 
 ## Architecture
 
@@ -36,7 +39,9 @@ src/escriba/
 │   ├── menubar.py        # rumps menu bar integration
 │   ├── server.py         # stdlib HTTP server (no framework), port 19876
 │   ├── session.py        # TranscriptionSession lifecycle
-│   ├── database.py       # SQLite: folders, sessions, segments
+│   ├── database.py       # SQLite: folders, sessions, segments, segments_fts (FTS5)
+│   ├── ingestion.py      # ingest_audio_file(): file → session → Markdown → hooks
+│   ├── session_views.py  # Agent-facing queries/edits shared by MCP + CLI
 │   └── static/index.html # Single-file SPA dashboard (HTML+CSS+JS)
 ├── audio/                # Audio capture
 │   ├── screen_capture.py # ScreenCaptureKit system audio
@@ -58,7 +63,9 @@ src/escriba/
 ├── calendar/             # Apple Calendar integration
 ├── integrations/         # GitHub issues from transcripts
 ├── notify/               # Telegram notifications
-├── watch/                # Folder watcher for audio files
+├── watch/                # Folder watcher (ingests via ingestion.py when [ingest] on)
+├── knowledge/            # Canonical Markdown v2 export, legacy stores, [hooks]
+├── mcp/                  # `escriba mcp` (FastMCP, stdio) + typed agent errors
 ├── config.py             # AppConfig from escriba.toml
 └── cli.py                # Typer CLI entry point
 ```
@@ -122,6 +129,10 @@ Single-file SPA at `src/escriba/app/static/index.html`. Contains all CSS, HTML, 
 - Never put inline comments on `.env` values — python-dotenv parses them as part of the value
 - `[prompts]` section holds the user-customizable AI `system_prompt` (must keep the `{transcript}` and `{prompt}` placeholders) and `[[prompts.templates]]` quick-prompt chips; empty values fall back to `DEFAULT_SYSTEM_PROMPT` / `DEFAULT_PROMPT_TEMPLATES` in `config.py`
 - `PUT /api/config` deep-merges into existing `escriba.toml` (via `update_config_toml`), so partial saves no longer overwrite other sections
+- `[output]` — canonical Markdown v2 (`markdown_dir`, `auto_export_markdown = true`); falls back to `[knowledge_store.local-markdown].output_dir` and replaces that legacy provider when enabled
+- `[hooks]` — `on_session_complete_script` (jailed under `knowledge_store.custom-script.scripts_dir`) / `on_session_complete_webhook` (HTTPS); payload includes `markdown_path`
+- `[ingest]` — `watch_dir`, `enabled`, `archive_processed` for `escriba watch`
+- MCP server must never import mlx/mlx_audio/faster_whisper/rumps/pywebview/sounddevice at module level (guarded by `tests/test_mcp_server.py`); `mcp` is pinned `<2` (FastMCP API)
 - `[auto_record]` — mic-activation auto-record (opt-in, `enabled = false` by default):
   - `start_mode`: `"prompt"` (dialog + menu item) or `"auto"` (start immediately via `try_start_recording`)
   - `cooldown_seconds`: after dismissing the prompt, ignore new detections for this long (default 60)
