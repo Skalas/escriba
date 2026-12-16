@@ -10,16 +10,20 @@ import stat
 import subprocess
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import rumps
 
 from escriba.app.database import Database
+from escriba.app.markdown_paths import find_session_markdown, resolve_markdown_dir
 from escriba.app.server import AppState, PORT, _ThreadingHTTPServer, start_server
 from escriba.audio.call_state import CallEvent
-from escriba.config import AppConfig
+from escriba.config import AppConfig, resolve_config_path, update_config_toml
 from escriba.summarize.llm_summary import (
     reap_orphaned_inference_workers,
     shutdown_local_inference,
@@ -36,6 +40,25 @@ _DASHBOARD_APP = _DASHBOARD_APP_DIR / "Escriba.app"
 # join + title-thread join + mic close) with headroom, so a normal stop always
 # completes before the DB connection is closed.
 QUIT_STOP_TIMEOUT_S = 45.0
+
+APP_NAME = "Escriba"
+DASHBOARD_BUNDLE_ID = "com.escriba.dashboard"
+MENUBAR_IDLE_ICON = "menubar-idle.png"
+MENUBAR_REC_ICON = "menubar-rec.png"
+UI_TICK_SECONDS = 1
+# A recording this old with zero transcribed segments almost always means
+# capture is broken (Bluetooth profile flip, revoked permission, dead tap).
+NO_SIGNAL_WARNING_SECONDS = 15.0
+NO_SIGNAL_WARNING = "Warning: no audio signal detected"
+RECENT_SESSIONS_LIMIT = 5
+RECENT_SESSION_TITLE_MAX = 40
+CLIPBOARD_TIMEOUT_S = 5
+AUDIO_SOURCE_LABELS: dict[str, str] = {
+    "both": "System + Mic",
+    "mic": "Mic Only",
+    "system": "System Only",
+}
+CALL_ITEM_TITLE = "Record detected call"
 
 
 class MicPollAction(Enum):
@@ -84,7 +107,7 @@ def _ensure_dashboard_app(icon_path: Path | None = None) -> Path:
         plist = {
             "CFBundleName": "Escriba",
             "CFBundleDisplayName": "Escriba",
-            "CFBundleIdentifier": "com.escriba.dashboard",
+            "CFBundleIdentifier": DASHBOARD_BUNDLE_ID,
             "CFBundleVersion": "1.0",
             "CFBundleExecutable": "open-dashboard",
             "CFBundlePackageType": "APPL",
@@ -120,36 +143,102 @@ webview.start()
     return _DASHBOARD_APP
 
 
-def _find_icon() -> Path | None:
-    """Find the Escriba.icns icon file."""
-    # Check resources dir (source tree)
-    project_root = Path(__file__).resolve().parent.parent.parent.parent
-    icon = project_root / "resources" / "Escriba.icns"
-    if icon.exists():
-        return icon
-    # Check inside .app bundle
+def _find_resource(filename: str) -> Path | None:
+    """Locate a file in ``resources/`` (source tree, install dir, or .app bundle)."""
     import sys
 
+    roots = [Path(__file__).resolve().parent.parent.parent.parent]
+    env_root = os.environ.get("ESCRIBA_PROJECT_ROOT", "").strip()
+    if env_root:
+        roots.append(Path(env_root))
+    candidates = [root / "resources" / filename for root in roots]
     if getattr(sys, "frozen", False):
-        bundle_icon = Path(sys.executable).parent.parent / "Resources" / "Escriba.icns"
-        if bundle_icon.exists():
-            return bundle_icon
-    return None
+        candidates.append(Path(sys.executable).parent.parent / "Resources" / filename)
+    return next((path for path in candidates if path.exists()), None)
+
+
+def _find_icon() -> Path | None:
+    """Find the Escriba.icns icon file."""
+    return _find_resource("Escriba.icns")
+
+
+def _find_menubar_icon(recording: bool) -> str | None:
+    """Path to the monochrome template icon for the given recording state."""
+    icon = _find_resource(MENUBAR_REC_ICON if recording else MENUBAR_IDLE_ICON)
+    return str(icon) if icon else None
+
+
+def format_elapsed(seconds: float) -> str:
+    """Compact menu bar timer: ``"14:32"``, or ``"1:02:03"`` past an hour."""
+    minutes, secs = divmod(max(0, int(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def describe_capture_status(
+    audio_source: str, segment_count: int, elapsed_seconds: float
+) -> str:
+    """One-line live capture health shown in the menu while recording."""
+    if segment_count == 0 and elapsed_seconds > NO_SIGNAL_WARNING_SECONDS:
+        return NO_SIGNAL_WARNING
+    label = AUDIO_SOURCE_LABELS.get(audio_source, audio_source)
+    noun = "segment" if segment_count == 1 else "segments"
+    return f"Capturing: {label} \u00b7 {segment_count} {noun}"
+
+
+def _recent_session_title(session: dict[str, Any]) -> str:
+    name = (session.get("name") or "Untitled session").strip()
+    if len(name) > RECENT_SESSION_TITLE_MAX:
+        name = name[: RECENT_SESSION_TITLE_MAX - 1] + "\u2026"
+    started = str(session.get("started_at") or "")[:16].replace("T", " ")
+    return f"{name} \u00b7 {started}" if started else name
+
+
+def _open_path(path: Path, *flags: str) -> None:
+    """Hand ``path`` to LaunchServices (``open``) without blocking the UI."""
+    subprocess.Popen(["open", *flags, str(path)])
+
+
+def _copy_to_clipboard(text: str) -> None:
+    subprocess.run(
+        ["pbcopy"], input=text, text=True, check=True, timeout=CLIPBOARD_TIMEOUT_S
+    )
+
+
+class RecordingSnapshot(NamedTuple):
+    """What the menu needs to render one UI tick of an active recording."""
+
+    is_active: bool
+    elapsed_seconds: float = 0.0
+    segment_count: int = 0
+    audio_source: str = ""
+    db_session_id: str | None = None
 
 
 def _notify(title: str, subtitle: str, message: str):
-    """Send a notification, silently ignoring errors (e.g. missing Info.plist)."""
+    """Send a notification; headless runs (no Info.plist / notification center)
+    cannot show one, which must never break the caller."""
     try:
-        rumps.notification(title, subtitle, message)
-    except RuntimeError:
-        logger.debug("Notification failed (missing Info.plist), skipping")
+        rumps.notification(title=title, subtitle=subtitle, message=message)
+    except Exception:
+        logger.debug("Notification unavailable, skipping: %s", subtitle, exc_info=True)
 
 
 class TranscriberMenuBar(rumps.App):
     """Menu bar app that controls transcription sessions."""
 
     def __init__(self, config: AppConfig):
-        super().__init__("\u3030", quit_button=None)
+        self._idle_icon = _find_menubar_icon(recording=False)
+        self._rec_icon = _find_menubar_icon(recording=True) or self._idle_icon
+        super().__init__(
+            APP_NAME,
+            title=self._idle_title(),
+            icon=self._idle_icon,
+            template=True,
+            quit_button=None,
+        )
         self.config = config
         self.db = Database()
         self.app_state = AppState(config=config, db=self.db)
@@ -163,23 +252,57 @@ class TranscriberMenuBar(rumps.App):
         # session is auto-stopped on hangup (a hand-started one keeps running).
         self._auto_started_session_id: str | None = None
         self._call_state = self._make_call_state_machine(config)
-        self._call_item = rumps.MenuItem("", callback=self._record_detected_call)
-        self._call_item.hidden = True
 
+        self._last_active = False
+        self._mic_poll_timer: rumps.Timer | None = None
+        self._recent_sessions: list[dict[str, Any]] = []
+        # Set from the stop thread; the main-thread UI tick rebuilds the menu
+        # because AppKit menus must only be mutated on the main thread.
+        self._recent_sessions_dirty = False
+
+        self._build_menu()
+        self._refresh_recent_sessions()
+
+    def _build_menu(self) -> None:
+        # Initial titles double as rumps menu keys, so they must be unique.
+        self._call_item = rumps.MenuItem(
+            CALL_ITEM_TITLE, callback=self._record_detected_call
+        )
+        self._call_item.hidden = True
+        self._status_item = rumps.MenuItem("Capturing")
+        self._status_item.hidden = True
         self._recording_item = rumps.MenuItem(
             "Start Recording", callback=self.toggle_recording
         )
+        self._quick_note_item = rumps.MenuItem(
+            "Quick Note\u2026", callback=self.add_quick_note
+        )
+        self._quick_note_item.hidden = True
+        self._recent_menu = rumps.MenuItem("Recent Sessions")
+        self._audio_source_menu = rumps.MenuItem("Audio Source")
+        for source, label in AUDIO_SOURCE_LABELS.items():
+            self._audio_source_menu[label] = rumps.MenuItem(
+                label, callback=self._make_audio_source_callback(source)
+            )
+        self._sync_audio_source_checkmarks()
         self.menu = [
             self._call_item,
+            self._status_item,
             self._recording_item,
+            self._quick_note_item,
             None,
-            rumps.MenuItem("Open Escriba", callback=self.open_dashboard),
+            self._recent_menu,
+            self._audio_source_menu,
+            rumps.MenuItem("Open Recordings Folder", callback=self.open_recordings_folder),
+            rumps.MenuItem("Edit Config", callback=self.edit_config),
+            None,
             rumps.MenuItem("Reload Config", callback=self.reload_config),
-            None,
+            rumps.MenuItem("Open Legacy Dashboard", callback=self.open_dashboard),
             rumps.MenuItem("Quit", callback=self.quit_app),
         ]
-        self._last_active = False
-        self._mic_poll_timer: rumps.Timer | None = None
+
+    def _idle_title(self) -> str:
+        return "" if self._idle_icon else APP_NAME
 
     @staticmethod
     def _make_call_state_machine(config: AppConfig):
@@ -202,6 +325,7 @@ class TranscriberMenuBar(rumps.App):
         with self.app_state._lock:
             self.app_state.config = new_config
         self._call_state = self._make_call_state_machine(new_config)
+        self._sync_audio_source_checkmarks()
         if self._mic_poll_timer is not None:
             self._mic_poll_timer.interval = new_config.auto_record.poll_interval
         clear_upcoming_events_cache()
@@ -215,21 +339,57 @@ class TranscriberMenuBar(rumps.App):
         )
         return new_config
 
-    @rumps.timer(2)
+    @rumps.timer(UI_TICK_SECONDS)
     def _sync_ui_state(self, _):
-        """Poll session state and keep menu bar icon/title in sync."""
+        """Keep icon, elapsed timer, capture health and Recent Sessions in sync."""
+        snapshot = self._read_recording_snapshot()
+        if snapshot.is_active != self._last_active:
+            self._set_recording_ui(snapshot.is_active)
+        if snapshot.is_active:
+            self._render_live_status(snapshot)
+        if self._recent_sessions_dirty:
+            self._refresh_recent_sessions()
+
+    def _read_recording_snapshot(self) -> RecordingSnapshot:
         with self.app_state._lock:
             session = self.app_state.session
-            is_active = session.is_active if session else False
-        if is_active == self._last_active:
-            return
-        self._last_active = is_active
-        if is_active:
-            self._recording_item.title = "Stop Recording"
-            self.title = "\u3030\u25cf"
+            # A claimed stop counts as idle so the tick never re-shows a stopping session.
+            stopping = self.app_state._stop_in_progress
+            if session is None or not session.is_active or stopping:
+                return RecordingSnapshot(is_active=False)
+        # Segment reads take the transcriber lock; never nest it under app_state's.
+        started = session.start_time
+        elapsed = (datetime.now() - started).total_seconds() if started else 0.0
+        return RecordingSnapshot(
+            is_active=True,
+            elapsed_seconds=elapsed,
+            segment_count=len(session.get_segments()),
+            audio_source=session.config.audio.audio_source,
+            db_session_id=session.db_session_id,
+        )
+
+    def _set_recording_ui(self, active: bool) -> None:
+        """Switch icon and menu items between the idle and recording layouts."""
+        self._last_active = active
+        self._recording_item.title = "Stop Recording" if active else "Start Recording"
+        self._status_item.hidden = not active
+        self._quick_note_item.hidden = not active
+        if active:
+            self._status_item.title = describe_capture_status(
+                self.config.audio.audio_source, 0, 0.0
+            )
+            self.icon = self._rec_icon
+            self.title = format_elapsed(0)
         else:
-            self._recording_item.title = "Start Recording"
-            self.title = "\u3030"
+            self.icon = self._idle_icon
+            self.title = self._idle_title()
+            self._recent_sessions_dirty = True
+
+    def _render_live_status(self, snapshot: RecordingSnapshot) -> None:
+        self.title = format_elapsed(snapshot.elapsed_seconds)
+        self._status_item.title = describe_capture_status(
+            snapshot.audio_source, snapshot.segment_count, snapshot.elapsed_seconds
+        )
 
     def _detect_mic_poll_state(self) -> MicPollSnapshot:
         """Sample mic + call-state machine and current recording flags."""
@@ -269,8 +429,6 @@ class TranscriberMenuBar(rumps.App):
 
     def _act_mic_poll_action(self, action: MicPollAction) -> None:
         """Apply a decided mic-poll action (start/stop/UI/prompt)."""
-        import threading
-
         from escriba.audio.call_detection import get_call_app_label_if_mic_active
 
         if action is MicPollAction.AUTO_STOP:
@@ -290,7 +448,7 @@ class TranscriberMenuBar(rumps.App):
         app_name = get_call_app_label_if_mic_active(True)
         self._last_detected_app = app_name
         context = f" ({app_name})" if app_name else ""
-        self._call_item.title = f"Record Call{context}"
+        self._call_item.title = f"{CALL_ITEM_TITLE}{context}"
         self._call_item.hidden = False
 
         if action is MicPollAction.AUTO_START:
@@ -299,12 +457,8 @@ class TranscriberMenuBar(rumps.App):
             return
 
         if action is MicPollAction.PROMPT:
-            logger.info("Mic activation detected, prompting user")
-            threading.Thread(
-                target=self._show_call_dialog,
-                args=(app_name,),
-                daemon=True,
-            ).start()
+            logger.info("Mic activation detected, notifying user")
+            self._show_call_dialog(app_name)
 
     def _check_mic_activation(self, _):
         """Poll CoreAudio and drive debounced call start/end handling."""
@@ -319,30 +473,19 @@ class TranscriberMenuBar(rumps.App):
             logger.debug("Mic activation check failed", exc_info=True)
 
     def _show_call_dialog(self, app_name: str | None):
-        """Show a system dialog via osascript (runs in background thread)."""
-        try:
-            context = f" by {app_name}" if app_name else ""
-            script = (
-                f'display dialog "Mic activated{context}. Start recording?" '
-                f'buttons {{"Dismiss", "Record"}} default button "Record" '
-                f'with title "Escriba" giving up after 30'
-            )
-            result = subprocess.run(
-                ["osascript", "-e", script],
-                capture_output=True,
-                text=True,
-                timeout=35,
-            )
-            if "Record" in result.stdout:
-                self._call_item.hidden = True
-                self._begin_start_recording_session(detected_app=app_name, auto=True)
-            else:
-                self._prompt_cooldown_until = (
-                    time.time() + self.config.auto_record.cooldown_seconds
-                )
-                self._call_item.hidden = True
-        except Exception:
-            logger.debug("Call dialog failed, menu item still available", exc_info=True)
+        """Announce a detected call without blocking: notify + reveal the menu item.
+
+        The cooldown keeps a flapping mic from re-notifying for the same call.
+        """
+        self._call_item.hidden = False
+        self._prompt_cooldown_until = (
+            time.time() + self.config.auto_record.cooldown_seconds
+        )
+        _notify(
+            APP_NAME,
+            f"Call detected ({app_name})" if app_name else "Call detected",
+            f"Click '{CALL_ITEM_TITLE}' in the menu bar to capture.",
+        )
 
     def _record_detected_call(self, _):
         """User clicked the 'Record Call' menu item (responds to a detected call)."""
@@ -356,14 +499,11 @@ class TranscriberMenuBar(rumps.App):
 
     def _begin_stop_recording_session(self) -> bool:
         """Stop the active recording session. Returns True if stop was initiated."""
-        import threading
-
         _data, status, session = self.app_state.begin_stop_recording()
         if status != 200 or session is None:
             return False
 
-        self._recording_item.title = "Start Recording"
-        self.title = "\u3030"
+        self._set_recording_ui(False)
         self._auto_started_session_id = None
 
         def _stop_async():
@@ -371,7 +511,8 @@ class TranscriberMenuBar(rumps.App):
                 self.app_state.complete_stop_recording(session)
             except Exception:
                 logger.exception("Session stop failed")
-            _notify("Escriba", "Recording stopped", "Transcript saved.")
+            self._recent_sessions_dirty = True
+            _notify(APP_NAME, "Recording stopped", "Transcript saved.")
 
         threading.Thread(target=_stop_async, daemon=True).start()
         return True
@@ -398,8 +539,7 @@ class TranscriberMenuBar(rumps.App):
                 session.canonical_session_id if (auto and session) else None
             )
 
-        self._recording_item.title = "Stop Recording"
-        self.title = "\u3030\u25cf"
+        self._set_recording_ui(True)
         detail = f" ({detected_app})" if detected_app else ""
         _notify("Escriba", "Recording started", f"Capturing system audio...{detail}")
         return True
@@ -413,6 +553,150 @@ class TranscriberMenuBar(rumps.App):
             self._begin_stop_recording_session()
         else:
             self._begin_start_recording_session(detected_app=self._last_detected_app)
+
+    # --- Recent Sessions -------------------------------------------------
+
+    def _markdown_dir(self) -> Path:
+        return resolve_markdown_dir(self.config)
+
+    def _refresh_recent_sessions(self) -> None:
+        """Rebuild the Recent Sessions submenu from the DB (main thread only)."""
+        self._recent_sessions_dirty = False
+        try:
+            self._recent_sessions = self.db.list_sessions(limit=RECENT_SESSIONS_LIMIT)
+        except Exception:
+            logger.warning("Could not load recent sessions", exc_info=True)
+            self._recent_sessions = []
+        # rumps only allocates the submenu on first insert; clear() before that crashes.
+        if len(self._recent_menu):
+            self._recent_menu.clear()
+        if not self._recent_sessions:
+            self._recent_menu["No sessions yet"] = rumps.MenuItem("No sessions yet")
+            return
+        for session in self._recent_sessions:
+            self._recent_menu[session["id"]] = rumps.MenuItem(
+                _recent_session_title(session),
+                callback=self._make_open_session_callback(session["id"]),
+            )
+        self._recent_menu.add(rumps.separator)
+        self._recent_menu["Copy Latest Path"] = rumps.MenuItem(
+            "Copy Latest Path", callback=self.copy_latest_path
+        )
+
+    def _make_open_session_callback(self, session_id: str) -> Callable[[Any], None]:
+        return lambda _sender: self.open_session(session_id)
+
+    def open_session(self, session_id: str) -> None:
+        """Open the session's exported Markdown, or copy its ID if not exported."""
+        markdown = find_session_markdown(self._markdown_dir(), session_id)
+        if markdown is not None:
+            _open_path(markdown)
+            return
+        self._copy_and_notify(
+            session_id, "Markdown not exported yet", "Session ID copied to clipboard."
+        )
+
+    def copy_latest_path(self, _) -> None:
+        if not self._recent_sessions:
+            return
+        session_id = self._recent_sessions[0]["id"]
+        markdown = find_session_markdown(self._markdown_dir(), session_id)
+        if markdown is not None:
+            self._copy_and_notify(str(markdown), "Path copied", markdown.name)
+        else:
+            self._copy_and_notify(
+                session_id, "No Markdown export yet", "Session ID copied instead."
+            )
+
+    def _copy_and_notify(self, text: str, subtitle: str, message: str) -> None:
+        try:
+            _copy_to_clipboard(text)
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("Clipboard copy failed", exc_info=True)
+            _notify(APP_NAME, "Copy failed", "Could not access the clipboard.")
+            return
+        _notify(APP_NAME, subtitle, message)
+
+    # --- Audio source / files ---------------------------------------------
+
+    def _make_audio_source_callback(self, source: str) -> Callable[[Any], None]:
+        return lambda _sender: self.set_audio_source(source)
+
+    def _sync_audio_source_checkmarks(self) -> None:
+        current = self.config.audio.audio_source
+        for source, label in AUDIO_SOURCE_LABELS.items():
+            self._audio_source_menu[label].state = int(source == current)
+
+    def set_audio_source(self, source: str) -> None:
+        """Persist the audio source and apply it to the next recording."""
+        if source == self.config.audio.audio_source:
+            return
+        config_path = self.config.config_path or resolve_config_path()
+        if config_path is not None:
+            try:
+                update_config_toml({"audio": {"audio_source": source}}, config_path)
+            except (OSError, ValueError):
+                logger.warning("Could not save audio source to %s", config_path, exc_info=True)
+        new_config = replace(
+            self.config, audio=replace(self.config.audio, audio_source=source)
+        )
+        self.config = new_config
+        with self.app_state._lock:
+            self.app_state.config = new_config
+            recording = bool(self.app_state.session and self.app_state.session.is_active)
+        self._sync_audio_source_checkmarks()
+        label = AUDIO_SOURCE_LABELS[source]
+        when = "Applies to the next recording." if recording else "Ready to record."
+        _notify(APP_NAME, f"Audio source: {label}", when)
+
+    def open_recordings_folder(self, _) -> None:
+        folder = self._markdown_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logger.warning("Could not create recordings folder %s", folder, exc_info=True)
+            _notify(APP_NAME, "Folder unavailable", str(folder))
+            return
+        _open_path(folder)
+
+    def edit_config(self, _) -> None:
+        config_path = self.config.config_path or resolve_config_path()
+        if config_path is None or not Path(config_path).exists():
+            _notify(APP_NAME, "No escriba.toml found", "Run `escriba setup` to create one.")
+            return
+        _open_path(Path(config_path), "-t")
+
+    # --- Quick Note -------------------------------------------------------
+
+    def add_quick_note(self, _) -> None:
+        """Append a timestamped bullet to the recording's user notes."""
+        snapshot = self._read_recording_snapshot()
+        if not snapshot.is_active or not snapshot.db_session_id:
+            _notify(APP_NAME, "Quick Note unavailable", "Start a recording first.")
+            return
+        response = rumps.Window(
+            message="Add a note to this recording.",
+            title="Quick Note",
+            default_text="",
+            ok="Add",
+            cancel="Cancel",
+            dimensions=(320, 80),
+        ).run()
+        text = (response.text or "").strip()
+        if not response.clicked or not text:
+            return
+        bullet = f"- [{format_elapsed(snapshot.elapsed_seconds)}] {text}"
+        self._append_user_note(snapshot.db_session_id, bullet)
+
+    def _append_user_note(self, session_id: str, bullet: str) -> None:
+        # The DB lock serializes this SQLite read-modify-write against other
+        # writers in this process. It does not merge with the legacy dashboard's
+        # live notepad: if that is open, its next save overwrites the whole
+        # field (a known legacy-UI caveat).
+        with self.db._lock:
+            existing = self.db.get_user_notes(session_id).rstrip("\n")
+            updated = f"{existing}\n{bullet}" if existing else bullet
+            self.db.save_user_notes(session_id, updated)
 
     def run(self, **options):
         """Start the mic poll timer from config, then enter the rumps run loop."""
@@ -439,13 +723,15 @@ class TranscriberMenuBar(rumps.App):
             webbrowser.open(url)
 
     def _terminate_dashboard(self):
-        """Terminate the dashboard viewer app if running."""
+        """Ask the dashboard viewer app (if running) to quit."""
         try:
-            subprocess.run(
-                ["osascript", "-e", 'quit app id "com.escriba.dashboard"'],
-                capture_output=True,
-                timeout=5,
+            from AppKit import NSRunningApplication
+
+            running = NSRunningApplication.runningApplicationsWithBundleIdentifier_(
+                DASHBOARD_BUNDLE_ID
             )
+            for dashboard in running:
+                dashboard.terminate()
         except Exception:
             logger.debug("Dashboard termination failed", exc_info=True)
 
