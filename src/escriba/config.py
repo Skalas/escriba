@@ -1164,10 +1164,6 @@ def config_to_dict(cfg: AppConfig) -> dict[str, Any]:
             "show_metrics": cfg.streaming.show_metrics,
             "summarize": cfg.streaming.summarize,
             "summary_model": cfg.streaming.summary_model,
-            "speaker": {
-                "mode": cfg.streaming.speaker.mode,
-                "threshold": cfg.streaming.speaker.threshold,
-            },
         },
         "speaker": {
             "mode": cfg.streaming.speaker.mode,
