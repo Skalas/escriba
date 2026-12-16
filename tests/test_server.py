@@ -702,7 +702,9 @@ def test_get_config_includes_preferences_fields(app_state: AppState) -> None:
         "on_session_complete_webhook_auth_env",
     }
     assert set(config["ingest"]) == {"watch_dir", "enabled", "archive_processed"}
-    assert config["speaker"] == config["streaming"]["speaker"]
+    assert "speaker" not in config["streaming"]
+    assert config["speaker"]["mode"] == app_state.config.streaming.speaker.mode
+    assert config["speaker"]["threshold"] == app_state.config.streaming.speaker.threshold
     assert isinstance(body["scripts_dir"], str) and body["scripts_dir"]
     assert body["webhook_auth_env_allowlist"] == [
         "ESCRIBA_HOOK_WEBHOOK_TOKEN",
@@ -779,7 +781,8 @@ def test_put_config_round_trips_preferences_sections(
     assert saved.ingest.archive_processed is True
     assert saved.streaming.speaker.mode == "simple"
     assert saved.streaming.speaker.threshold == 0.45
-    assert payload["config"]["speaker"]["mode"] == "simple"
+    assert "speaker" not in payload["config"]["streaming"]
+    assert payload["config"]["speaker"] == {"mode": "simple", "threshold": 0.45}
     assert saved.auto_record.enabled is True
     assert saved.auto_record.start_mode == "prompt"
     assert saved.vad.min_silence_duration_ms == 420
@@ -799,8 +802,9 @@ def test_put_config_refuses_to_overwrite_malformed_toml(app_state: AppState) -> 
     payload, status = _make_handler(app_state)._put_config(
         {"audio": {"mic_boost": 2.0}}
     )
-    assert status == 409
+    assert status == 422
     assert payload["ok"] is False
+    assert payload["error_code"] == "malformed_toml"
     assert "malformed TOML" in payload["error"]
     assert "Cannot save" in payload["error"]
     assert path.read_bytes() == broken
@@ -823,6 +827,7 @@ def test_put_config_rejects_while_recording_is_busy(
         {"streaming": {"chunk_duration": 8}}
     )
     assert status == 409
+    assert payload["error_code"] == "recording_active"
     assert payload["error"] == "Stop recording before changing settings"
 
 

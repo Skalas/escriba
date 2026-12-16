@@ -377,7 +377,7 @@ def test_preferences_menu_item_uses_command_comma(
     bar = _make_bar(monkeypatch, tmp_path, config)
     keys = list(bar.menu.keys())
 
-    assert "Open Legacy Dashboard" not in keys
+    assert not any("Dashboard" in key for key in keys)
     assert "Preferences…" in keys
     assert bar.menu["Preferences…"].key == ","
     assert keys.index("Preferences…") < keys.index("Reload Config")

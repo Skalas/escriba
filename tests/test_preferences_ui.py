@@ -111,57 +111,74 @@ def page(prefs):
 
 def _open(page, prefs) -> None:
     page.goto(prefs.url, wait_until="domcontentloaded")
-    page.wait_for_function(
-        "() => document.querySelectorAll('#model option').length > 0"
-    )
+    page.wait_for_function("() => window.__prefsReady === true")
 
 
-def _check(page, element_id: str) -> None:
-    """Toggle a zero-size switch that may sit below the pane's visible edge."""
-    page.locator(f"#{element_id}").evaluate(
-        """(el) => {
-          el.checked = true;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }"""
-    )
+def _click_switch(page, element_id: str) -> None:
+    """Click the visible switch until it is on. A native click toggles."""
+    switch = page.locator(f"label.switch:has(#{element_id})")
+    box = page.locator(f"#{element_id}")
+    if box.is_checked():
+        switch.click()
+        expect(box).not_to_be_checked()
+    switch.click()
+    expect(box).to_be_checked()
 
 
-def _pane_height(page, tab: str) -> int:
+def _pane_overflow(page, tab: str) -> tuple[int, int, int, int]:
     page.locator(f"button.tab[data-tab='{tab}']").click()
-    return page.locator(f"#tab-{tab}").evaluate("el => el.scrollHeight")
+    return page.locator(f"#tab-{tab}").evaluate(
+        """el => [el.scrollHeight, el.clientHeight, el.scrollWidth, el.clientWidth]"""
+    )
 
 
-def _body_colors(page, scheme: str) -> tuple[str, str]:
+def _body_colors(page, scheme: str) -> tuple[str, str, str]:
     page.emulate_media(color_scheme=scheme)
     page.reload(wait_until="domcontentloaded")
-    page.wait_for_function(
-        "() => document.querySelectorAll('#model option').length > 0"
-    )
-    bg, fg = page.evaluate(
+    page.wait_for_function("() => window.__prefsReady === true")
+    bg, fg, thumb = page.evaluate(
         """() => {
           const style = getComputedStyle(document.body);
-          return [style.backgroundColor, style.color];
+          const knob = document.querySelector(".switch span");
+          const thumb = getComputedStyle(knob, "::after").backgroundColor;
+          return [style.backgroundColor, style.color, thumb];
         }"""
     )
-    return bg, fg
+    return bg, fg, thumb
 
 
 def test_tabs_fit_and_honor_color_scheme(page, prefs) -> None:
     """Each pane fits the compact window, and light and dark colors differ."""
     _open(page, prefs)
+    expect(page.locator("#save-btn")).to_be_disabled()
+    expect(page.locator("#save-status")).to_have_text("All changes saved")
+    save_opacity = page.locator("#save-btn").evaluate("el => getComputedStyle(el).opacity")
+    assert save_opacity == "0.42"
     page.locator("button.tab[data-tab='output']").click()
     page.wait_for_selector("#doctor-row button")
-    heights = {tab: _pane_height(page, tab) for tab in _TABS}
-    for tab, height in heights.items():
-        assert height > 0
-        assert height <= 560, f"{tab} scrollHeight {height}"
+    for tab in _TABS:
+        scroll_h, client_h, scroll_w, client_w = _pane_overflow(page, tab)
+        assert scroll_h > 0
+        assert scroll_h <= client_h, f"{tab} overflows vertically {scroll_h} > {client_h}"
+        assert scroll_w <= client_w + 1, f"{tab} overflows horizontally {scroll_w} > {client_w}"
+    page.locator("button.tab[data-tab='output']").click()
+    for element_id in ("auto-export", "ingest-enabled", "ingest-archive"):
+        box = page.locator(f"#{element_id}").bounding_box()
+        assert box is not None and box["width"] >= 32 and box["height"] >= 18, element_id
+    page.locator("button.tab[data-tab='capture']").click()
+    empty_calendars_hidden = page.locator("#calendars").evaluate(
+        """el => el.hidden || getComputedStyle(el).display === 'none' || el.children.length > 0"""
+    )
+    assert empty_calendars_hidden
 
-    light_bg, light_fg = _body_colors(page, "light")
-    dark_bg, dark_fg = _body_colors(page, "dark")
+    light_bg, light_fg, light_thumb = _body_colors(page, "light")
+    dark_bg, dark_fg, dark_thumb = _body_colors(page, "dark")
     assert light_bg != dark_bg
     assert light_fg != dark_fg
     assert light_bg != light_fg
     assert dark_bg != dark_fg
+    assert light_thumb == "rgb(255, 255, 255)"
+    assert dark_thumb == "rgb(255, 255, 255)"
 
 
 def test_save_round_trips_every_tab(page, prefs, tmp_path: Path) -> None:
@@ -179,12 +196,12 @@ def test_save_round_trips_every_tab(page, prefs, tmp_path: Path) -> None:
 
     page.locator("button.tab[data-tab='output']").click()
     page.locator("#markdown-dir").fill(str(notes))
-    _check(page, "auto-export")
+    _click_switch(page, "auto-export")
     page.locator("#webhook").fill("https://example.com/hook")
     page.locator("#webhook-auth").select_option("ESCRIBA_WEBHOOK_TOKEN")
     page.locator("#watch-dir").fill(str(watch))
-    _check(page, "ingest-enabled")
-    _check(page, "ingest-archive")
+    _click_switch(page, "ingest-enabled")
+    _click_switch(page, "ingest-archive")
 
     page.locator("button.tab[data-tab='advanced']").click()
     page.locator("#chunk").fill("12")
@@ -212,9 +229,7 @@ def test_save_round_trips_every_tab(page, prefs, tmp_path: Path) -> None:
     assert saved.vad.min_silence_duration_ms == 450
 
     page.reload(wait_until="domcontentloaded")
-    page.wait_for_function(
-        "() => document.querySelectorAll('#model option').length > 0"
-    )
+    page.wait_for_function("() => window.__prefsReady === true")
     assert page.locator("#vad-details").evaluate("el => el.open") is False
     page.locator("button.tab[data-tab='advanced']").click()
     page.locator("#vad-details summary").click()
@@ -278,6 +293,58 @@ def test_queue_save_flushes_when_recording_stops(page, prefs) -> None:
     session.is_active = False
     expect(page.locator("#save-status")).to_have_text("Saved", timeout=10_000)
     assert AppConfig.load(prefs.path).streaming.chunk_duration == 15
+
+
+def test_queued_validation_failure_does_not_retry(page, prefs) -> None:
+    """A rejected queued save stays failed instead of retrying every poll."""
+    _open(page, prefs)
+    page.locator("button.tab[data-tab='output']").click()
+    _click_switch(page, "ingest-enabled")
+    session = _LiveSession()
+    prefs.state.session = session
+    expect(page.locator("#save-btn")).to_have_text("Queue Save")
+    puts: list[str] = []
+
+    def _count(request) -> None:
+        if request.method == "PUT" and request.url.endswith("/api/config"):
+            puts.append(request.url)
+
+    page.on("request", _count)
+    page.locator("#save-btn").click()
+    expect(page.locator("#save-status")).to_have_text(
+        "Queued — will save when recording ends"
+    )
+    session.is_active = False
+    expect(page.locator("#save-status")).to_contain_text(
+        "ingest.watch_dir is required when ingest.enabled is true",
+        timeout=10_000,
+    )
+    expect(page.locator("#save-btn")).to_have_text("Save Changes")
+    settled = len(puts)
+    assert settled >= 1
+    page.wait_for_timeout(6000)
+    assert len(puts) == settled
+    expect(page.locator("#save-status")).to_contain_text(
+        "ingest.watch_dir is required when ingest.enabled is true"
+    )
+    expect(page.locator("#save-btn")).not_to_have_text("Queued…")
+    assert AppConfig.load(prefs.path).ingest.enabled is False
+
+
+def test_malformed_toml_put_disables_save(page, prefs) -> None:
+    """Saving over a file that broke after load shows the banner and stops."""
+    _open(page, prefs)
+    broken = b"[[[not toml\n"
+    prefs.path.write_bytes(broken)
+    page.locator("button.tab[data-tab='advanced']").click()
+    page.locator("#chunk").fill("9")
+    page.locator("#save-btn").click()
+    expect(page.locator("#banner")).to_contain_text("malformed TOML")
+    expect(page.locator("#save-btn")).to_be_disabled()
+    expect(page.locator("#save-status")).not_to_have_text(
+        "Queued — will save when recording ends"
+    )
+    assert prefs.path.read_bytes() == broken
 
 
 def test_malformed_toml_disables_save(page, prefs) -> None:

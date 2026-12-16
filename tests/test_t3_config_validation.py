@@ -149,6 +149,7 @@ def test_put_config_blocked_while_session_is_active(app_state: AppState) -> None
     payload, status = handler._put_config({"streaming": {"chunk_duration": 10.0}})
     assert status == 409
     assert payload["ok"] is False
+    assert payload["error_code"] == "recording_active"
     assert "recording" in payload["error"].lower()
 
 
