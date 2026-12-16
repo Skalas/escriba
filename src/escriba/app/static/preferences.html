@@ -97,13 +97,46 @@ button { cursor: pointer; }
 .banner[hidden] { display: none; }
 .banner button { margin-left: auto; }
 .content { flex: 1; min-height: 0; }
-.tab-pane { display: none; height: 100%; padding: 14px 22px 10px; overflow-y: auto; }
+.tab-pane { display: none; height: 100%; padding: 8px 16px 4px; overflow-x: hidden; overflow-y: auto; }
 .tab-pane.active { display: block; }
-.stack { display: flex; flex-direction: column; gap: 6px; }
-.row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.stack {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 4px;
+  align-items: center;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  min-width: 0;
+  grid-column: 1 / -1;
+}
 .row .grow { flex: 1; min-width: 0; }
-label.field { color: var(--muted); width: 118px; flex: 0 0 118px; }
-.hint { color: var(--muted); font-size: 11px; margin: -2px 0 0 118px; }
+.field {
+  color: var(--muted);
+  width: 124px;
+  flex: 0 0 124px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 14px;
+  margin: 0;
+  grid-column: 2;
+  justify-self: stretch;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hint:empty { display: none; }
 .warn { color: var(--warn); font-size: 11px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--seg); }
 .seg button {
@@ -123,19 +156,30 @@ input[type="text"], input[type="password"], input[type="number"], select {
 }
 input[type="range"] { flex: 1; accent-color: var(--accent); }
 .readout { font-variant-numeric: tabular-nums; width: 42px; text-align: right; }
-.switch { position: relative; width: 32px; height: 18px; flex: 0 0 auto; }
-.switch input { opacity: 0; width: 0; height: 0; }
+.switch { position: relative; width: 32px; height: 18px; flex: 0 0 auto; cursor: pointer; }
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
 .switch span {
   position: absolute; inset: 0; background: var(--line); border-radius: 999px;
 }
 .switch span::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
-  border-radius: 50%; background: var(--bg);
+  border-radius: 50%; background: #ffffff;
 }
 .switch input:checked + span { background: var(--accent); }
 .switch input:checked + span::after { transform: translateX(14px); }
 .checks {
-  max-height: 108px;
+  grid-column: 2;
+  max-height: 72px;
+  min-width: 0;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -144,6 +188,7 @@ input[type="range"] { flex: 1; accent-color: var(--accent); }
   grid-template-columns: 1fr 1fr;
   gap: 2px 10px;
 }
+.checks[hidden] { display: none !important; }
 .checks label { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .checks label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cache { font-size: 11px; border-radius: 999px; padding: 1px 7px; border: 1px solid var(--line); }
@@ -169,28 +214,40 @@ input[type="range"] { flex: 1; accent-color: var(--accent); }
   padding: 4px 10px;
 }
 .primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-.primary:disabled, .ghost:disabled, .tiny:disabled { opacity: 0.45; cursor: default; }
-.tiny { padding: 2px 8px; }
+.ghost:disabled, .tiny:disabled { opacity: 0.45; cursor: default; }
+button.primary:disabled {
+  opacity: 0.42;
+  cursor: default;
+  background: var(--line);
+  color: var(--muted);
+}
+.tiny { padding: 2px 8px; white-space: nowrap; flex-shrink: 0; }
 .link { border: 0; background: none; color: var(--accent); padding: 0; }
 pre.snip {
+  grid-column: 1 / -1;
   margin: 0;
-  height: 22px;
-  overflow: auto;
+  height: 18px;
+  overflow: hidden;
   white-space: pre;
-  font: 11px/22px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
   background: var(--sidebar);
   border-radius: 6px;
   padding: 0 8px;
 }
-.doc { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.progress { grid-column: 1 / -1; }
+details, #key-rows { grid-column: 1 / -1; min-width: 0; }
+.doc { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-width: 0; flex: 1; }
 .doc button.pillbtn {
   border: 1px solid var(--line);
   background: transparent;
   border-radius: 999px;
-  padding: 1px 7px;
+  padding: 0 6px;
+  line-height: 16px;
+  white-space: nowrap;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 .doc i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
 .doc i.ok { background: var(--ok); }
@@ -259,7 +316,7 @@ details > summary { cursor: pointer; color: var(--text); }
             </div>
           </div>
           <div class="row"><span class="field">Calendars</span><span class="hint" id="cal-hint" style="margin:0"></span></div>
-          <div class="checks" id="calendars"></div>
+          <div class="checks" id="calendars" hidden></div>
         </div>
       </section>
       <section id="tab-transcription" class="tab-pane">
@@ -434,6 +491,7 @@ const state = {
   mcpKey: "claude_code",
   snapshot: "",
   downloading: false,
+  ready: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -449,6 +507,7 @@ function api(path, options) {
     if (!res.ok) {
       const err = new Error(data.error || res.statusText || "Request failed");
       err.status = res.status;
+      err.errorCode = data.error_code || "";
       err.data = data;
       throw err;
     }
@@ -511,6 +570,13 @@ function collect() {
     clears: Array.from(state.pendingClear).sort(),
     sets: Object.assign({}, state.pendingSet),
   };
+}
+
+function formCore(form) {
+  const copy = Object.assign({}, form);
+  delete copy.calendars;
+  delete copy.calendarDirty;
+  return JSON.stringify(copy);
 }
 
 function isDirty() {
@@ -621,7 +687,7 @@ function paintFooter() {
   $("revert-btn").hidden = !dirty;
   $("cancel-queue").hidden = !state.saveQueued;
   const btn = $("save-btn");
-  btn.disabled = blocked || state.saveQueued;
+  btn.disabled = blocked || state.saveQueued || !dirty;
   if (state.saveQueued) btn.textContent = "Queued…";
   else if ((state.active || state.busy) && !blocked) btn.textContent = "Queue Save";
   else btn.textContent = "Save Changes";
@@ -645,8 +711,9 @@ function refresh() {
 function applyConfig(config) {
   const audio = config.audio || {};
   const streaming = config.streaming || {};
-  const speaker = (config.speaker && config.speaker.mode) || (streaming.speaker && streaming.speaker.mode) || "pyannote";
-  state.threshold = (config.speaker && config.speaker.threshold) ?? (streaming.speaker && streaming.speaker.threshold) ?? 0.3;
+  const speakerCfg = config.speaker || {};
+  const speaker = speakerCfg.mode || "pyannote";
+  state.threshold = speakerCfg.threshold ?? 0.3;
   setSeg("audio-source", audio.audio_source || "both");
   $("keep-bt").checked = !!audio.keep_bluetooth_playback;
   $("mic-boost").value = String(audio.mic_boost ?? 1.4);
@@ -762,7 +829,8 @@ async function save(fromQueue) {
     paintKeys();
     paintFooter();
   } catch (err) {
-    if (err.status === 409 && !fromQueue) {
+    const code = err.errorCode || "";
+    if (err.status === 409 && code === "recording_active") {
       state.saveQueued = true;
       state.active = true;
       state.lastError = "";
@@ -770,14 +838,21 @@ async function save(fromQueue) {
       paintFooter();
       return;
     }
+    state.saveQueued = false;
+    if (code === "malformed_toml") {
+      state.configError = err.message || "Cannot save: malformed TOML";
+      state.lastError = "";
+      paintBanner();
+      paintFooter();
+      return;
+    }
     state.lastError = err.message || "Save failed";
-    if (fromQueue) state.saveQueued = true;
     paintFooter();
   }
 }
 
 function onSaveClick() {
-  if (state.configError || state.saveQueued) return;
+  if (state.configError || state.saveQueued || !isDirty()) return;
   if (state.active || state.busy) {
     state.saveQueued = true;
     state.lastError = "";
@@ -855,7 +930,7 @@ async function pollDownload() {
   window.clearTimeout(dlTimer);
   try {
     const data = await api("/api/download-model/status");
-    const pct = data.progress_pct || data.percent || 0;
+    const pct = data.progress_pct || 0;
     $("dl-progress").hidden = data.status !== "downloading";
     $("dl-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
     if (data.status === "downloading") {
@@ -908,6 +983,7 @@ function paintCalendars(entries) {
     label.append(input, text);
     box.appendChild(label);
   });
+  box.hidden = entries.length === 0;
   state.selectable = selectable;
   state.calendarsOk = true;
 }
@@ -1000,7 +1076,9 @@ async function loadAll() {
   $("version-pill").textContent = version.version || "";
   $("config-path").textContent = state.configPath;
   $("config-path").title = state.configPath;
-  $("scripts-hint").textContent = state.scriptsDir ? "Scripts directory: " + state.scriptsDir : "";
+  const scriptsHint = state.scriptsDir ? "Scripts directory: " + state.scriptsDir : "";
+  $("scripts-hint").textContent = scriptsHint;
+  $("scripts-hint").title = scriptsHint;
   const auth = $("webhook-auth");
   auth.replaceChildren();
   const none = document.createElement("option");
@@ -1023,6 +1101,8 @@ async function loadAll() {
   });
   applyConfig(state.cfg || {});
   paintKeys();
+  state.snapshot = JSON.stringify(collect());
+  const baselineCore = formCore(collect());
   try {
     const cals = await api("/api/calendar/calendars");
     paintCalendars(cals.calendars || []);
@@ -1031,14 +1111,26 @@ async function loadAll() {
   } catch (_err) {
     state.calendarsOk = false;
     state.selectable = 0;
+    $("calendars").hidden = true;
+    $("calendars").replaceChildren();
     $("cal-hint").textContent = "Calendars unavailable";
   }
   try { await loadDoctor(); } catch (_err) { /* doctor strip stays empty */ }
-  state.calendarDirty = false;
-  state.pendingClear = new Set();
-  state.pendingSet = {};
-  state.snapshot = JSON.stringify(collect());
+  const edited = formCore(collect()) !== baselineCore;
+  if (!edited) {
+    state.calendarDirty = false;
+    state.pendingClear = new Set();
+    state.pendingSet = {};
+    state.snapshot = JSON.stringify(collect());
+  } else {
+    const merged = JSON.parse(state.snapshot);
+    merged.calendars = collect().calendars;
+    merged.calendarDirty = false;
+    state.snapshot = JSON.stringify(merged);
+  }
   state.justSaved = false;
+  state.ready = true;
+  window.__prefsReady = true;
   paintBanner();
   paintFooter();
 }
