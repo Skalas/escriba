@@ -329,6 +329,15 @@ class Database:
             self._conn.commit()
         logger.info("Database opened: %s", db_path)
 
+    @property
+    def db_path(self) -> Path:
+        """SQLite file this process opened.
+
+        Doctor and other in-process checks must use this path. The default
+        Application Support location is a different file.
+        """
+        return self._db_path
+
     def _audio_dir(self) -> Path | None:
         """Derive the canonical audio directory from the database file location."""
         db_path = self._db_path

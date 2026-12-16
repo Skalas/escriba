@@ -1,6 +1,6 @@
 ## Escriba
 
-Local audio transcription app for macOS. Captures system audio + microphone, transcribes in real-time using Whisper, and provides a web dashboard for managing sessions, generating AI notes, and playing back recordings.
+Local audio transcription app for macOS. Captures system audio + microphone, transcribes in real-time using Whisper, and stores sessions you can export, search, and turn into notes.
 
 - **For users**: this README shows how to install and use Escriba.
 - **For contributors**: see `CONTRIBUTING.md` for dev setup and guidelines.
@@ -10,19 +10,19 @@ Local audio transcription app for macOS. Captures system audio + microphone, tra
 - **Real-time transcription** — system audio + microphone capture via ScreenCaptureKit
 - **Menu bar app** — start/stop recording from the macOS menu bar
 - **Auto-record on call** — opt-in mic-activation detection (Notion-style): debounced auto start/stop when you join and leave a call, with a prompt or fully-automatic mode (Settings → Auto-record on call); auto-stop state is guarded so failed stop attempts do not orphan an auto-started recording
-- **Web dashboard** — manage sessions with folders, search, rename, view transcripts, generate AI notes with markdown rendering
+- **Preferences window** — capture, transcription, output, and advanced settings at `GET /preferences`, opened from the menu bar **Preferences…** (`Cmd+,`)
 - **Audio recording & playback** — WAV files saved alongside transcripts with seek-to-segment
 - **Re-transcribe** — retry failed transcriptions from saved audio, including non-16 kHz WAVs on the faster-whisper backend
-- **AI notes** — generate summaries, action items, meeting minutes on-device (local `mlx-lm`) or via Gemini/Claude; local generation runs in a subprocess so the dashboard stays responsive while notes are produced
+- **AI notes** — generate summaries, action items, meeting minutes on-device (local `mlx-lm`) or via Gemini/Claude; local generation runs in a subprocess so a long note does not block the app
 - **Live notepad (jot & enhance)** — jot key points during a meeting on the primary notepad (scoped to the active session across view switches and auto-record starts); one **Enhance** turns your shorthand into a finished note in place, combined with the transcript — your words are kept and AI additions are clearly marked. Enhanced notes persist with the session, and you can later edit **both** your own notes and the AI output on a saved session
 - **Markdown export** — auto-save each session's notes + transcript via a configurable knowledge adapter (`[knowledge_store]` in `escriba.toml`); default `local-markdown`, optional `webhook` / `custom-script`
 - **Up next (calendar spike)** — home shows the soonest Apple Calendar event with one-tap Record (pre-titles the session); choose which calendars to read in Settings; calendar auto-start is not enabled yet
-- **Bluetooth-safe capture** — when your headphones are also the microphone, Escriba records the Mac's built-in mic instead, so macOS never flips the headset into call mode (mono playback, and a system-audio tap that goes silent). The capture chain also rebuilds itself if the output device changes format mid-recording, and the dashboard tells you when a recording is degraded rather than letting Whisper invent filler over silence. Opt out with `keep_bluetooth_playback = false`
+- **Bluetooth-safe capture** — when your headphones are also the microphone, Escriba records the Mac's built-in mic instead, so macOS never flips the headset into call mode (mono playback, and a system-audio tap that goes silent). The capture chain also rebuilds itself if the output device changes format mid-recording, and Escriba reports when a recording is degraded rather than letting Whisper invent filler over silence. Opt out with `keep_bluetooth_playback = false`
 - **Speaker detection** — simple energy-based or pyannote diarization
 - **Keyboard navigation** — arrow keys move through the session list and seek the player, Space plays/pauses, with focus rings and screen-reader labels
-- **Settings UI** — configure everything from the dashboard
+- **Preferences** — configure capture, transcription, output, and advanced settings from the menu bar (**Preferences…**, `Cmd+,`)
 - **100% local transcription** — Whisper runs on-device (mlx-whisper on Apple Silicon, with faster-whisper fallback when MLX is unavailable)
-- **In-app updates** — opt-in check against GitHub Releases (Settings / About); one-click upgrade for the install tree; CLI: `escriba check-update` / `escriba update`
+- **Updates** — opt-in check against GitHub Releases; CLI: `escriba check-update` / `escriba update`
 
 ### Requirements
 
@@ -70,7 +70,7 @@ uv run python setup_app.py
 cp -r dist/Escriba.app /Applications/
 ```
 
-Open **Escriba** from `/Applications` or Spotlight. The menu bar icon `〰` appears — click it to start recording or open the dashboard.
+Open **Escriba** from `/Applications` or Spotlight. The menu bar icon `〰` appears — click it to start recording or open Preferences.
 
 ### Permissions
 
@@ -84,21 +84,19 @@ On first run, macOS will prompt for:
 
 - `〰` — idle, `〰●` — recording
 - **Start/Stop Recording** — toggle transcription
-- **Open Escriba** — open the web UI
+- **Preferences…** — open Preferences (`Cmd+,`), or go to `http://127.0.0.1:19876/preferences`
 - **Reload Config** — apply config changes without restart
 
-#### Dashboard
+#### Preferences
 
-Open from the menu bar or navigate to `http://127.0.0.1:19876`.
+Open **Preferences…** from the menu bar (`Cmd+,`). The window edits `escriba.toml` and only writes the fields you changed.
 
-- **Sidebar** — session list with folders, search, select-all, shift-click range selection, merge/move/delete
-- **Record button** — unified start/stop (red circle / white square)
-- **Folders** — organize sessions into folders, create/rename/delete via "Move to..." dropdown
-- **Session rename** — double-click a session name in sidebar or detail view title
-- **Live view** — real-time transcript during recording
-- **Session detail** — view transcript, play back audio, generate AI notes with markdown rendering, re-transcribe
-- **Collapsible sidebar** — toggle button to hide/show
-- **Settings** — configure audio, transcription, speaker detection, AI, keyboard shortcuts, and advanced options
+- **Capture** — audio source, Bluetooth playback, mic boost, auto-record, calendars
+- **Transcription** — backend, model, language, speaker mode
+- **Output** — Markdown directory, hooks, ingest, health checks
+- **Advanced** — chunk duration, VAD, Whisper thresholds, API keys
+
+Sessions, transcripts, and notes are used through the CLI and `escriba mcp`. A save during recording waits until recording stops.
 
 ### Audio Playback
 
@@ -123,7 +121,7 @@ ANTHROPIC_API_KEY=your-key
 Local models that support a reasoning mode run with it disabled for notes and summaries: on a
 long transcript the reasoning block eats the whole token budget and the model never reaches its
 answer. If a local model still returns nothing usable, the log says so (model, token budget, and
-whether it truncated mid-reasoning) and the dashboard names the model in the error.
+whether it truncated mid-reasoning) and the error names the model.
 
 ### Re-transcribe
 
@@ -175,7 +173,7 @@ terms = ["API", "SDK", "OAuth", "Kubernetes"]
 "github" = "GitHub"
 ```
 
-Settings can also be changed from the dashboard UI (Settings gear icon).
+Settings can also be changed from the menu bar: **Preferences…** (`Cmd+,`).
 
 #### Environment variables
 
@@ -186,7 +184,7 @@ Alternatively, use `.env` or environment variables. TOML takes precedence.
 The app also provides CLI commands (run from the project directory with `uv run escriba …`):
 
 ```bash
-# Menu bar app + dashboard (same as opening Escriba.app)
+# Menu bar app + Preferences (same as opening Escriba.app)
 uv run escriba app
 
 # Check for updates / install latest release (dev or ~/.escriba install tree)
@@ -231,7 +229,7 @@ src/escriba/
 │   ├── install_paths.py      # Install/upgrade step inventory (contract)
 │   ├── model_download.py     # Local LLM download service
 │   ├── observability.py      # Logging, correlation IDs, latency metrics
-│   └── static/index.html     # Dashboard SPA
+│   └── static/preferences.html # Preferences window
 ├── audio/
 │   ├── screen_capture.py     # System audio (ScreenCaptureKit via Swift CLI)
 │   ├── live_capture.py       # Live + streaming capture orchestration

@@ -383,7 +383,7 @@ def daemon_stop_recording() -> None:
 
 @app.command("app")
 def cmd_app(ctx: typer.Context) -> None:
-    """Launch the menu bar app with web dashboard."""
+    """Launch the menu bar app."""
     cfg = _get_cfg(ctx)
     from escriba.app.menubar import run_menubar_app
 

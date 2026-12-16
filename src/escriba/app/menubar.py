@@ -8,6 +8,7 @@ import plistlib
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -23,7 +24,12 @@ from escriba.app.database import Database
 from escriba.app.markdown_paths import find_session_markdown, resolve_markdown_dir
 from escriba.app.server import AppState, PORT, _ThreadingHTTPServer, start_server
 from escriba.audio.call_state import CallEvent
-from escriba.config import AppConfig, resolve_config_path, update_config_toml
+from escriba.config import (
+    AppConfig,
+    ConfigValidationError,
+    resolve_config_path,
+    update_config_toml,
+)
 from escriba.summarize.llm_summary import (
     reap_orphaned_inference_workers,
     shutdown_local_inference,
@@ -31,9 +37,10 @@ from escriba.summarize.llm_summary import (
 
 logger = logging.getLogger(__name__)
 
-# Persistent location for the dashboard viewer .app
-_DASHBOARD_APP_DIR = Path.home() / "Library" / "Application Support" / "Escriba"
-_DASHBOARD_APP = _DASHBOARD_APP_DIR / "Escriba.app"
+# Persistent location for the Preferences viewer .app. The name is distinct
+# from /Applications/Escriba.app so LaunchServices does not mix the two.
+_PREFERENCES_APP_DIR = Path.home() / "Library" / "Application Support" / "Escriba"
+_PREFERENCES_APP = _PREFERENCES_APP_DIR / "Escriba Preferences.app"
 
 # Upper bound on how long quit waits for an in-flight session stop to finish
 # before it stops waiting. Covers stop()'s own internal joins (process-thread
@@ -42,7 +49,7 @@ _DASHBOARD_APP = _DASHBOARD_APP_DIR / "Escriba.app"
 QUIT_STOP_TIMEOUT_S = 45.0
 
 APP_NAME = "Escriba"
-DASHBOARD_BUNDLE_ID = "com.escriba.dashboard"
+PREFERENCES_BUNDLE_ID = "com.escriba.preferences"
 MENUBAR_IDLE_ICON = "menubar-idle.png"
 MENUBAR_REC_ICON = "menubar-rec.png"
 UI_TICK_SECONDS = 1
@@ -81,66 +88,86 @@ class MicPollSnapshot(NamedTuple):
     auto_started: bool
 
 
-def _ensure_dashboard_app(icon_path: Path | None = None) -> Path:
-    """Create (or update) a tiny .app bundle used to open the dashboard.
+def _preferences_python(project_dir: Path) -> str:
+    """Prefer the project venv, then the interpreter running the menu bar."""
+    venv_python = project_dir / ".venv" / "bin" / "python3"
+    if venv_python.exists():
+        return str(venv_python)
+    return sys.executable
 
-    macOS Cmd+Tab reads the app name from the bundle's Info.plist,
-    so this is the only reliable way to show "Escriba" instead of "Python".
+
+def _preferences_launcher_text(project_dir: Path) -> str:
+    """Bash launcher for the compact Preferences window.
+
+    No opaque ``background_color``: WKWebView should follow the page's
+    ``color-scheme: light dark``.
     """
-    contents = _DASHBOARD_APP / "Contents"
+    python_bin = _preferences_python(project_dir)
+    return (
+        "#!/usr/bin/env bash\n"
+        f'cd "{project_dir}"\n'
+        f'exec "{python_bin}" -c "\n'
+        "import sys\n"
+        "import webview\n"
+        "url = sys.argv[1] if len(sys.argv) > 1 else "
+        f"'http://127.0.0.1:{PORT}/preferences'\n"
+        "webview.create_window("
+        "'Escriba Preferences', url, width=680, height=520, min_size=(620, 460))\n"
+        "webview.start()\n"
+        '" "$@"\n'
+    )
+
+
+def _preferences_info_plist(*, include_icon: bool) -> dict[str, Any]:
+    plist: dict[str, Any] = {
+        "CFBundleName": "Escriba Preferences",
+        "CFBundleDisplayName": "Escriba Preferences",
+        "CFBundleIdentifier": PREFERENCES_BUNDLE_ID,
+        "CFBundleVersion": "1.0",
+        "CFBundleExecutable": "open-preferences",
+        "CFBundlePackageType": "APPL",
+        "NSHighResolutionCapable": True,
+    }
+    if include_icon:
+        plist["CFBundleIconFile"] = "Escriba"
+    return plist
+
+
+def _ensure_preferences_app(icon_path: Path | None = None) -> Path:
+    """Create or refresh the .app bundle that opens Preferences.
+
+    macOS Cmd+Tab reads the name from Info.plist. Rebuild whenever the
+    launcher script or the plist bytes differ from what this process would
+    write, so a moved checkout or a size change cannot leave a stale window.
+    """
+    contents = _PREFERENCES_APP / "Contents"
     macos = contents / "MacOS"
     resources = contents / "Resources"
-
-    # Rebuild if missing or if project directory changed
-    needs_rebuild = not (macos / "open-dashboard").exists()
+    project_dir = Path(__file__).resolve().parent.parent.parent.parent
+    include_icon = bool(icon_path and icon_path.exists())
+    script = _preferences_launcher_text(project_dir)
+    plist_bytes = plistlib.dumps(_preferences_info_plist(include_icon=include_icon))
+    launcher = macos / "open-preferences"
+    plist_path = contents / "Info.plist"
+    needs_rebuild = not launcher.exists() or not plist_path.exists()
     if not needs_rebuild:
-        existing = (macos / "open-dashboard").read_text()
-        project_dir_check = str(Path(__file__).resolve().parent.parent.parent.parent)
-        if project_dir_check not in existing:
-            needs_rebuild = True
+        needs_rebuild = (
+            launcher.read_text() != script or plist_path.read_bytes() != plist_bytes
+        )
 
     if needs_rebuild:
         macos.mkdir(parents=True, exist_ok=True)
         resources.mkdir(parents=True, exist_ok=True)
-
-        # Info.plist — this is what Cmd+Tab reads
-        plist = {
-            "CFBundleName": "Escriba",
-            "CFBundleDisplayName": "Escriba",
-            "CFBundleIdentifier": DASHBOARD_BUNDLE_ID,
-            "CFBundleVersion": "1.0",
-            "CFBundleExecutable": "open-dashboard",
-            "CFBundlePackageType": "APPL",
-            "NSHighResolutionCapable": True,
-        }
-        if icon_path and icon_path.exists():
+        if include_icon and icon_path is not None:
             (resources / "Escriba.icns").write_bytes(icon_path.read_bytes())
-            plist["CFBundleIconFile"] = "Escriba"
-
-        with open(contents / "Info.plist", "wb") as f:
-            plistlib.dump(plist, f)
-
-        # Launcher script — uses the venv Python directly (no uv at runtime)
-        # NOTE: project_dir is baked in at build time; if the project moves,
-        # delete ~/Library/Application Support/Escriba/Escriba.app to rebuild.
-        project_dir = Path(__file__).resolve().parent.parent.parent.parent
-        venv_python = project_dir / ".venv" / "bin" / "python3"
-        launcher = macos / "open-dashboard"
-        launcher.write_text(f"""#!/usr/bin/env bash
-cd "{project_dir}"
-exec "{venv_python}" -c "
-import webview, sys
-url = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:{PORT}'
-webview.create_window('Escriba', url, width=1060, height=720)
-webview.start()
-" "$@"
-""")
+        plist_path.write_bytes(plist_bytes)
+        launcher.write_text(script)
         launcher.chmod(
             launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         )
-        logger.info("Created dashboard app at %s", _DASHBOARD_APP)
+        logger.info("Created preferences app at %s", _PREFERENCES_APP)
 
-    return _DASHBOARD_APP
+    return _PREFERENCES_APP
 
 
 def _find_resource(filename: str) -> Path | None:
@@ -259,6 +286,9 @@ class TranscriberMenuBar(rumps.App):
         # Set from the stop thread; the main-thread UI tick rebuilds the menu
         # because AppKit menus must only be mutated on the main thread.
         self._recent_sessions_dirty = False
+        # PUT /api/config reloads from an HTTP worker. The tick applies AppKit
+        # menu state on the main thread.
+        self._config_ui_dirty = False
 
         self._build_menu()
         self._refresh_recent_sessions()
@@ -295,9 +325,8 @@ class TranscriberMenuBar(rumps.App):
             self._audio_source_menu,
             rumps.MenuItem("Open Recordings Folder", callback=self.open_recordings_folder),
             rumps.MenuItem("Edit Config", callback=self.edit_config),
-            None,
+            rumps.MenuItem("Preferences…", callback=self.open_preferences, key=","),
             rumps.MenuItem("Reload Config", callback=self.reload_config),
-            rumps.MenuItem("Open Legacy Dashboard", callback=self.open_dashboard),
             rumps.MenuItem("Quit", callback=self.quit_app),
         ]
 
@@ -325,9 +354,7 @@ class TranscriberMenuBar(rumps.App):
         with self.app_state._lock:
             self.app_state.config = new_config
         self._call_state = self._make_call_state_machine(new_config)
-        self._sync_audio_source_checkmarks()
-        if self._mic_poll_timer is not None:
-            self._mic_poll_timer.interval = new_config.auto_record.poll_interval
+        self._config_ui_dirty = True
         clear_upcoming_events_cache()
         logger.info(
             "Config reloaded: backend=%s, model=%s",
@@ -347,6 +374,11 @@ class TranscriberMenuBar(rumps.App):
             self._set_recording_ui(snapshot.is_active)
         if snapshot.is_active:
             self._render_live_status(snapshot)
+        if self._config_ui_dirty:
+            self._sync_audio_source_checkmarks()
+            if self._mic_poll_timer is not None:
+                self._mic_poll_timer.interval = self.config.auto_record.poll_interval
+            self._config_ui_dirty = False
         if self._recent_sessions_dirty:
             self._refresh_recent_sessions()
 
@@ -635,6 +667,12 @@ class TranscriberMenuBar(rumps.App):
         if config_path is not None:
             try:
                 update_config_toml({"audio": {"audio_source": source}}, config_path)
+            except ConfigValidationError as exc:
+                logger.warning(
+                    "Could not save audio source to %s", config_path, exc_info=True
+                )
+                _notify(APP_NAME, "Could not save audio source", str(exc))
+                return
             except (OSError, ValueError):
                 logger.warning("Could not save audio source to %s", config_path, exc_info=True)
         new_config = replace(
@@ -690,9 +728,7 @@ class TranscriberMenuBar(rumps.App):
 
     def _append_user_note(self, session_id: str, bullet: str) -> None:
         # The DB lock serializes this SQLite read-modify-write against other
-        # writers in this process. It does not merge with the legacy dashboard's
-        # live notepad: if that is open, its next save overwrites the whole
-        # field (a known legacy-UI caveat).
+        # writers in this process.
         with self.db._lock:
             existing = self.db.get_user_notes(session_id).rstrip("\n")
             updated = f"{existing}\n{bullet}" if existing else bullet
@@ -707,38 +743,38 @@ class TranscriberMenuBar(rumps.App):
         self._mic_poll_timer.start()
         super().run(**options)
 
-    def open_dashboard(self, _):
-        url = f"http://127.0.0.1:{PORT}"
+    def open_preferences(self, _) -> None:
+        url = f"http://127.0.0.1:{PORT}/preferences"
         try:
-            app_bundle = _ensure_dashboard_app(icon_path=_find_icon())
+            app_bundle = _ensure_preferences_app(icon_path=_find_icon())
             if not app_bundle.exists():
-                raise FileNotFoundError(f"Dashboard app not found: {app_bundle}")
+                raise FileNotFoundError(f"Preferences app not found: {app_bundle}")
             subprocess.Popen(["open", "-a", str(app_bundle), "--args", url])
         except Exception:
             logger.warning(
-                "Dashboard app launch failed, falling back to browser", exc_info=True
+                "Preferences app launch failed, falling back to browser", exc_info=True
             )
             import webbrowser
 
             webbrowser.open(url)
 
-    def _terminate_dashboard(self):
-        """Ask the dashboard viewer app (if running) to quit."""
+    def _terminate_preferences(self) -> None:
+        """Ask the Preferences viewer app (if running) to quit."""
         try:
             from AppKit import NSRunningApplication
 
             running = NSRunningApplication.runningApplicationsWithBundleIdentifier_(
-                DASHBOARD_BUNDLE_ID
+                PREFERENCES_BUNDLE_ID
             )
-            for dashboard in running:
-                dashboard.terminate()
+            for preferences in running:
+                preferences.terminate()
         except Exception:
-            logger.debug("Dashboard termination failed", exc_info=True)
+            logger.debug("Preferences termination failed", exc_info=True)
 
     def quit_app(self, _):
         import threading
 
-        self._terminate_dashboard()
+        self._terminate_preferences()
         with self.app_state._lock:
             session = self.app_state.session
             active = session is not None and session.is_active
@@ -866,13 +902,13 @@ def run_menubar_app(config: AppConfig | None = None):
 
     _install_inference_shutdown_signals()
 
-    # Pre-build dashboard app at startup (so first "Open Dashboard" is instant)
+    # Pre-build the Preferences app so the first Preferences… click is instant.
     try:
-        _ensure_dashboard_app(icon_path=_find_icon())
+        _ensure_preferences_app(icon_path=_find_icon())
     except Exception:
-        logger.warning("Could not pre-build dashboard app", exc_info=True)
+        logger.warning("Could not pre-build preferences app", exc_info=True)
 
     app = TranscriberMenuBar(config)
     app.server = start_server(app.app_state)
-    logger.info("Dashboard at http://127.0.0.1:%s", PORT)
+    logger.info("Preferences at http://127.0.0.1:%s/preferences", PORT)
     app.run()
