@@ -32,12 +32,12 @@ uv run escriba app
 
 ```
 src/escriba/
-├── app/                  # Menu bar app + web dashboard
+├── app/                  # Menu bar app + Preferences window
 │   ├── menubar.py        # rumps menu bar integration
 │   ├── server.py         # stdlib HTTP server (no framework), port 19876
 │   ├── session.py        # TranscriptionSession lifecycle
 │   ├── database.py       # SQLite: folders, sessions, segments
-│   └── static/index.html # Single-file SPA dashboard (HTML+CSS+JS)
+│   └── static/preferences.html # Preferences window (HTML+CSS+JS)
 ├── audio/                # Audio capture
 │   ├── screen_capture.py # ScreenCaptureKit system audio
 │   ├── live_capture.py   # Live + streaming capture
@@ -69,49 +69,39 @@ src/escriba/
 - **Whisper backends**: mlx-whisper (default on Apple Silicon), faster-whisper, openai-whisper
 - **Audio capture**: ScreenCaptureKit (system) + sounddevice (mic), Swift CLI helper
 - **Menu bar**: rumps
-- **Web dashboard**: stdlib `http.server`, single HTML file SPA
+- **Preferences window**: stdlib `http.server` + pywebview, single HTML file (`GET /preferences`)
 - **Database**: SQLite via stdlib `sqlite3`
 - **AI summaries**: mlx-lm (local), google-genai, anthropic
 - **Config**: `escriba.toml` (TOML), `.env` for API keys
 
-## Dashboard (index.html)
+## Preferences (preferences.html)
 
-Single-file SPA at `src/escriba/app/static/index.html`. Contains all CSS, HTML, and JS inline. Key design decisions:
+Single-file window at `src/escriba/app/static/preferences.html`. Served at `GET /preferences` (`/` redirects there) and opened from the menu bar item **Preferences…** (`Cmd+,`). Contains all CSS, HTML, and JS inline.
 
 - **No build step** — plain HTML/CSS/JS, no bundler or framework
-- **Apple HIG-inspired** — SF Pro font, system colors, 12px radius cards
-- **Dark mode** — auto via `prefers-color-scheme`, separate token set
-- **SVG icons** — all icons are inline SVGs (Lucide-style), no emoji icons
-- **Accessibility** — `aria-label` on icon buttons, `:focus-visible` rings, `prefers-reduced-motion`
-- **Design tokens** — CSS custom properties for all colors, shadows, radii, transitions
+- **Compact window** — Capture, Transcription, Output, and Advanced
+- **Diff saves** — the window sends only changed sections; `PUT /api/config` deep-merges
+- **Non-consuming status poll** — `GET /api/status?peek=1` so one-shot errors stay available to `escriba mcp`
 
-### Dashboard views
-
-1. **Empty state** — microphone SVG illustration, prompt to start recording
-2. **Live view** — real-time transcript during recording, AI notes generation
-3. **Session detail** — past session transcript, notes (markdown), audio player with segment sync
-4. **Settings** — audio, transcription, speaker detection, AI model, keyboard shortcuts
-
-### API endpoints (server.py)
+### Local API (server.py)
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/status` | Recording status |
-| GET | `/api/sessions` | List all sessions + folders |
-| GET | `/api/sessions/:id` | Session detail + segments |
-| GET | `/api/sessions/:id/audio` | Serve WAV with Range support |
+| GET | `/preferences` | Preferences window |
+| GET | `/api/status` | Recording status. `?peek=1` does not consume one-shot errors or warnings |
+| GET | `/api/version` | App version, git build, backend/model, platform |
 | GET | `/api/config` | Current config + env key status |
-| GET | `/api/models` | Available AI models |
+| PUT | `/api/config` | Deep-merge config + env keys |
+| POST | `/api/config/reload` | Reload `escriba.toml` into the running app |
+| POST | `/api/config/open` | Open `escriba.toml` in the default editor |
+| GET | `/api/models` | Available ASR models |
 | POST | `/api/recording/start` | Start recording |
 | POST | `/api/recording/stop` | Stop recording |
-| POST | `/api/sessions/merge` | Merge multiple sessions |
-| POST | `/api/sessions/move` | Move sessions to folder |
-| POST | `/api/sessions/:id/generate-notes` | AI-generate notes |
-| POST | `/api/sessions/:id/retranscribe` | Re-transcribe from WAV |
-| PUT | `/api/config` | Update config + env keys |
-| PUT | `/api/sessions/:id/rename` | Rename session |
-| DELETE | `/api/sessions/:id` | Delete session |
-| POST/PUT/DELETE | `/api/folders/...` | Folder CRUD |
+| POST | `/api/download-model` | Start a local model download |
+| GET | `/api/download-model/status` | Download progress |
+| POST | `/api/download-model/cancel` | Cancel the in-flight download |
+| GET | `/api/calendar/calendars` | Calendars for the allowlist |
+| GET | `/api/doctor` | Local health checks and MCP snippets |
 
 ## Config
 
