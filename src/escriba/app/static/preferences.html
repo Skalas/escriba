@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Escriba Preferences</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --sidebar: #f5f5f7;
+  --text: #111113;
+  --muted: #5c5c66;
+  --line: rgba(0, 0, 0, 0.09);
+  --accent: #0066cc;
+  --on-accent: #ffffff;
+  --input: #ffffff;
+  --ok: #067647;
+  --warn: #b54708;
+  --fail: #b42318;
+  --seg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --sidebar: #1e1e21;
+    --text: #f2f2f5;
+    --muted: #9898a2;
+    --line: rgba(255, 255, 255, 0.10);
+    --accent: #3b9eff;
+    --on-accent: #041018;
+    --input: #161618;
+    --ok: #3dd68c;
+    --warn: #ffc14d;
+    --fail: #ff8a80;
+    --seg: #161618;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  min-width: 620px;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font: 12.5px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.app { display: flex; height: 100vh; min-width: 620px; }
+.rail {
+  width: 164px;
+  flex: 0 0 164px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 8px 10px;
+}
+.brand { display: flex; align-items: center; gap: 8px; padding: 2px 6px 10px; }
+.word { font-weight: 650; letter-spacing: -0.02em; font-size: 14px; }
+.pill {
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.tabs { display: flex; flex-direction: column; gap: 2px; }
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+.tab svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; flex: 0 0 auto; }
+.tab[aria-selected="true"] { background: var(--bg); }
+.rail-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 8px 8px 2px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.on { background: var(--fail); }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100vh; background: var(--bg); }
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 22px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  background: var(--sidebar);
+}
+.banner[hidden] { display: none; }
+.banner button { margin-left: auto; }
+.content { flex: 1; min-height: 0; }
+.tab-pane { display: none; height: 100%; padding: 14px 22px 10px; overflow-y: auto; }
+.tab-pane.active { display: block; }
+.stack { display: flex; flex-direction: column; gap: 6px; }
+.row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.row .grow { flex: 1; min-width: 0; }
+label.field { color: var(--muted); width: 118px; flex: 0 0 118px; }
+.hint { color: var(--muted); font-size: 11px; margin: -2px 0 0 118px; }
+.warn { color: var(--warn); font-size: 11px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--seg); }
+.seg button {
+  border: 0;
+  background: transparent;
+  padding: 3px 8px;
+  color: var(--text);
+}
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+input[type="text"], input[type="password"], input[type="number"], select {
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 7px;
+  min-width: 0;
+}
+input[type="range"] { flex: 1; accent-color: var(--accent); }
+.readout { font-variant-numeric: tabular-nums; width: 42px; text-align: right; }
+.switch { position: relative; width: 32px; height: 18px; flex: 0 0 auto; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span {
+  position: absolute; inset: 0; background: var(--line); border-radius: 999px;
+}
+.switch span::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--bg);
+}
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(14px); }
+.checks {
+  max-height: 108px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 10px;
+}
+.checks label { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.checks label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cache { font-size: 11px; border-radius: 999px; padding: 1px 7px; border: 1px solid var(--line); }
+.cache.ok { color: var(--ok); }
+.cache.warn { color: var(--warn); }
+.cache.muted { color: var(--muted); }
+.progress { height: 3px; background: var(--line); border-radius: 99px; overflow: hidden; }
+.progress > div { height: 100%; width: 0; background: var(--accent); }
+.footer {
+  height: 48px;
+  flex: 0 0 48px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 0 22px;
+}
+#save-status { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ghost, .primary, .tiny {
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  padding: 4px 10px;
+}
+.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.primary:disabled, .ghost:disabled, .tiny:disabled { opacity: 0.45; cursor: default; }
+.tiny { padding: 2px 8px; }
+.link { border: 0; background: none; color: var(--accent); padding: 0; }
+pre.snip {
+  margin: 0;
+  height: 22px;
+  overflow: auto;
+  white-space: pre;
+  font: 11px/22px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--sidebar);
+  border-radius: 6px;
+  padding: 0 8px;
+}
+.doc { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.doc button.pillbtn {
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 999px;
+  padding: 1px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.doc i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.doc i.ok { background: var(--ok); }
+.doc i.warn { background: var(--warn); }
+.doc i.fail { background: var(--fail); }
+details > summary { cursor: pointer; color: var(--text); }
+.path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <span class="word">Escriba</span>
+      <span class="pill" id="version-pill"></span>
+    </div>
+    <nav class="tabs" aria-label="Preferences">
+      <button class="tab" type="button" data-tab="capture" aria-selected="true">
+        <svg viewBox="0 0 15 15" aria-hidden="true"><rect x="5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a4.5 4.5 0 0 0 9 0M7.5 12v1.5"/></svg>
+        Capture
+      </button>
+      <button class="tab" type="button" data-tab="transcription" aria-selected="false">
+        <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.5 8.5v-2M4 10.5v-6M7.5 12.5v-10M11 10.5v-6M13.5 8.5v-2"/></svg>
+        Transcription
+      </button>
+      <button class="tab" type="button" data-tab="output" aria-selected="false">
+        <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M2 4.5h7.5M2 7.5h11M2 10.5h6"/><path d="M10 3.5l2.5 2.5L10 8.5"/></svg>
+        Output &amp; Agents
+      </button>
+      <button class="tab" type="button" data-tab="advanced" aria-selected="false">
+        <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M2 4h11M2 7.5h11M2 11h11"/><circle cx="5" cy="4" r="1.3"/><circle cx="10" cy="7.5" r="1.3"/><circle cx="6.5" cy="11" r="1.3"/></svg>
+        Advanced
+      </button>
+    </nav>
+    <div class="rail-foot"><span class="dot" id="rec-dot"></span><span id="rec-label">Idle</span></div>
+  </aside>
+  <div class="main">
+    <div id="banner" class="banner" hidden></div>
+    <div class="content">
+      <section id="tab-capture" class="tab-pane active">
+        <div class="stack">
+          <div class="row">
+            <span class="field">Audio source</span>
+            <div class="seg" id="audio-source" role="group" aria-label="Audio source">
+              <button type="button" data-value="both">System + Mic</button>
+              <button type="button" data-value="mic">Mic Only</button>
+              <button type="button" data-value="system">System Only</button>
+            </div>
+          </div>
+          <div class="row">
+            <span class="field">Bluetooth</span>
+            <span class="grow">Keep stereo Bluetooth playback</span>
+            <label class="switch"><input type="checkbox" id="keep-bt"><span></span></label>
+          </div>
+          <div class="row">
+            <span class="field">Mic boost</span>
+            <input type="range" id="mic-boost" min="0.5" max="5" step="0.1">
+            <span class="readout" id="mic-boost-out">1.4×</span>
+          </div>
+          <div class="row">
+            <span class="field">Auto-record</span>
+            <div class="seg" id="auto-record" role="group" aria-label="Auto-record on call">
+              <button type="button" data-value="off">Off</button>
+              <button type="button" data-value="prompt">Notify</button>
+              <button type="button" data-value="auto">Auto</button>
+            </div>
+          </div>
+          <div class="row"><span class="field">Calendars</span><span class="hint" id="cal-hint" style="margin:0"></span></div>
+          <div class="checks" id="calendars"></div>
+        </div>
+      </section>
+      <section id="tab-transcription" class="tab-pane">
+        <div class="stack">
+          <div class="row">
+            <span class="field">Backend</span>
+            <div class="seg" id="backend" role="group" aria-label="Backend">
+              <button type="button" data-value="mlx-audio">mlx-audio</button>
+              <button type="button" data-value="mlx-whisper">mlx-whisper</button>
+              <button type="button" data-value="faster-whisper">faster-whisper</button>
+            </div>
+          </div>
+          <div class="hint" id="backend-hint"></div>
+          <div class="row">
+            <span class="field">Model</span>
+            <select id="model" class="grow"></select>
+            <span class="cache muted" id="cache-pill">On first use</span>
+            <button type="button" class="tiny" id="download-btn">Download</button>
+            <button type="button" class="tiny" id="cancel-download" hidden>Cancel</button>
+          </div>
+          <div class="progress" id="dl-progress" hidden><div id="dl-bar"></div></div>
+          <div class="row">
+            <span class="field">Language</span>
+            <select id="language"></select>
+          </div>
+          <div class="hint warn" id="lang-warn" hidden></div>
+          <div class="row">
+            <span class="field">Speakers</span>
+            <div class="seg" id="speaker" role="group" aria-label="Speaker detection">
+              <button type="button" data-value="none">None</button>
+              <button type="button" data-value="simple">Simple</button>
+              <button type="button" data-value="pyannote">Pyannote</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="tab-output" class="tab-pane">
+        <div class="stack">
+          <div class="row">
+            <span class="field">Markdown folder</span>
+            <input type="text" id="markdown-dir" class="grow" placeholder="/path/to/notes">
+            <span>Auto-export</span>
+            <label class="switch"><input type="checkbox" id="auto-export"><span></span></label>
+          </div>
+          <div class="row">
+            <span class="field">Hook script</span>
+            <input type="text" id="hook-script" class="grow" placeholder="script.py">
+          </div>
+          <div class="hint" id="scripts-hint"></div>
+          <div class="row">
+            <span class="field">Webhook</span>
+            <input type="text" id="webhook" class="grow" placeholder="https://example.com/hook">
+          </div>
+          <div class="row">
+            <span class="field">Auth env</span>
+            <select id="webhook-auth"></select>
+          </div>
+          <div class="row">
+            <span class="field">Watch folder</span>
+            <input type="text" id="watch-dir" class="grow" placeholder="/path/to/watch">
+          </div>
+          <div class="row">
+            <span class="field"></span>
+            <span>Enabled</span>
+            <label class="switch"><input type="checkbox" id="ingest-enabled"><span></span></label>
+            <span>Archive processed</span>
+            <label class="switch"><input type="checkbox" id="ingest-archive"><span></span></label>
+          </div>
+          <div class="hint">Run via escriba watch</div>
+          <div class="row">
+            <span class="field">MCP</span>
+            <div class="seg" id="mcp-switch" role="group" aria-label="MCP client">
+              <button type="button" data-value="claude_code">Claude Code</button>
+              <button type="button" data-value="codex">Codex</button>
+              <button type="button" data-value="hermes">Hermes</button>
+            </div>
+            <button type="button" class="tiny" id="copy-mcp">Copy</button>
+          </div>
+          <pre class="snip" id="mcp-snippet"></pre>
+          <div class="row">
+            <span class="field">Doctor</span>
+            <div class="doc" id="doctor-row"></div>
+            <button type="button" class="tiny" id="recheck" title="Re-check">Re-check</button>
+          </div>
+        </div>
+      </section>
+      <section id="tab-advanced" class="tab-pane">
+        <div class="stack">
+          <div class="row">
+            <span class="field">Chunk duration</span>
+            <input type="number" id="chunk" min="1" max="120" step="1">
+            <span class="hint" style="margin:0">seconds</span>
+          </div>
+          <details id="vad-details">
+            <summary>VAD &amp; Hallucination</summary>
+            <div class="stack" style="margin-top:6px">
+              <div class="row">
+                <span class="field">VAD</span>
+                <span>Enabled</span>
+                <label class="switch"><input type="checkbox" id="vad-enabled"><span></span></label>
+              </div>
+              <div class="row">
+                <span class="field">Min silence</span>
+                <input type="number" id="vad-silence" min="0" step="1" class="grow">
+                <span class="hint" style="margin:0">ms</span>
+              </div>
+              <div class="row">
+                <span class="field">VAD threshold</span>
+                <input type="number" id="vad-threshold" min="0" max="1" step="0.01" class="grow">
+              </div>
+              <div class="row">
+                <span class="field">Whisper</span>
+                <span>Condition on previous text</span>
+                <label class="switch"><input type="checkbox" id="whisper-cond"><span></span></label>
+              </div>
+              <div class="row">
+                <span class="field">No speech</span>
+                <input type="number" id="no-speech" min="0" max="1" step="0.01" class="grow">
+              </div>
+              <div class="row">
+                <span class="field">Compression</span>
+                <input type="number" id="compression" min="0.01" step="0.1" class="grow">
+              </div>
+              <div class="row">
+                <span class="field">Logprob</span>
+                <input type="number" id="logprob" max="0" step="0.1" class="grow">
+              </div>
+            </div>
+          </details>
+          <div id="key-rows"></div>
+          <div class="row">
+            <span class="field">escriba.toml</span>
+            <span class="path grow" id="config-path"></span>
+            <button type="button" class="tiny" id="open-config">Open escriba.toml</button>
+            <button type="button" class="tiny" id="reload-config">Reload</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <footer class="footer">
+      <span id="save-status">All changes saved</span>
+      <button type="button" class="link" id="cancel-queue" hidden>Cancel Queue</button>
+      <button type="button" class="ghost" id="revert-btn" hidden>Revert</button>
+      <button type="button" class="primary" id="save-btn">Save Changes</button>
+    </footer>
+  </div>
+</div>
+<script>
+const LANGUAGES = ["auto","es","en","fr","de","pt","it","nl","ja","ko","zh","ar","ru","pl","vi","id","el"];
+const KEYS = ["GEMINI_API_KEY","ANTHROPIC_API_KEY","HUGGINGFACE_TOKEN"];
+const state = {
+  cfg: null,
+  threshold: 0.3,
+  asr: {},
+  cohere: [],
+  calendarsOk: false,
+  selectable: 0,
+  calendarDirty: false,
+  envSet: {},
+  pendingClear: new Set(),
+  pendingSet: {},
+  configError: null,
+  configPath: "",
+  scriptsDir: "",
+  allowlist: [],
+  active: false,
+  busy: false,
+  saveQueued: false,
+  justSaved: false,
+  lastError: "",
+  mcp: {},
+  mcpKey: "claude_code",
+  snapshot: "",
+  downloading: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function api(path, options) {
+  const opts = options || {};
+  if (opts.body !== undefined) {
+    opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
+    if (typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+  }
+  return fetch(path, opts).then(async (res) => {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || res.statusText || "Request failed");
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  });
+}
+
+function segValue(id) {
+  const pressed = document.querySelector("#" + id + " button[aria-pressed='true']");
+  return pressed ? pressed.dataset.value : "";
+}
+function setSeg(id, value) {
+  document.querySelectorAll("#" + id + " button").forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.value === value ? "true" : "false");
+  });
+}
+function bindSeg(id, onChange) {
+  document.querySelectorAll("#" + id + " button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setSeg(id, btn.dataset.value);
+      if (onChange) onChange(btn.dataset.value);
+      refresh();
+    });
+  });
+}
+
+function checkedCalendars() {
+  return Array.from(document.querySelectorAll("#calendars input:checked")).map((el) => el.value);
+}
+
+function collect() {
+  const auto = segValue("auto-record");
+  return {
+    audio_source: segValue("audio-source"),
+    keep_bt: $("keep-bt").checked,
+    mic_boost: Number($("mic-boost").value),
+    auto,
+    backend: segValue("backend"),
+    model: $("model").value,
+    language: $("language").value,
+    speaker: segValue("speaker"),
+    markdown_dir: $("markdown-dir").value.trim(),
+    auto_export: $("auto-export").checked,
+    hook_script: $("hook-script").value.trim(),
+    webhook: $("webhook").value.trim(),
+    webhook_auth: $("webhook-auth").value,
+    watch_dir: $("watch-dir").value.trim(),
+    ingest_enabled: $("ingest-enabled").checked,
+    ingest_archive: $("ingest-archive").checked,
+    chunk: Number($("chunk").value),
+    vad_enabled: $("vad-enabled").checked,
+    vad_silence: Number($("vad-silence").value),
+    vad_threshold: Number($("vad-threshold").value),
+    whisper_cond: $("whisper-cond").checked,
+    no_speech: Number($("no-speech").value),
+    compression: Number($("compression").value),
+    logprob: Number($("logprob").value),
+    calendars: checkedCalendars().slice().sort(),
+    calendarDirty: state.calendarDirty,
+    clears: Array.from(state.pendingClear).sort(),
+    sets: Object.assign({}, state.pendingSet),
+  };
+}
+
+function isDirty() {
+  return state.snapshot !== "" && JSON.stringify(collect()) !== state.snapshot;
+}
+
+function currentModelEntry() {
+  const rows = (state.asr[segValue("backend")] || []);
+  return rows.find((row) => row.id === $("model").value) || null;
+}
+
+function fillModels(preferRecommended) {
+  const backend = segValue("backend");
+  const rows = state.asr[backend] || [];
+  const previous = $("model").value;
+  $("model").replaceChildren();
+  rows.forEach((row) => {
+    const opt = document.createElement("option");
+    opt.value = row.id;
+    opt.textContent = row.label || row.id;
+    $("model").appendChild(opt);
+  });
+  const known = rows.some((row) => row.id === previous);
+  if (preferRecommended || !known) {
+    const recommended = rows.find((row) => row.recommended) || rows[0];
+    if (recommended) $("model").value = recommended.id;
+  } else {
+    $("model").value = previous;
+  }
+  $("backend-hint").textContent = backend === "mlx-audio" ? "Apple Silicon recommended" : "";
+  paintCache();
+  paintLangWarn();
+}
+
+function paintCache() {
+  const entry = currentModelEntry();
+  const pill = $("cache-pill");
+  pill.className = "cache";
+  if (!entry || entry.downloadable === false || entry.cached == null) {
+    pill.textContent = "On first use";
+    pill.classList.add("muted");
+    $("download-btn").hidden = true;
+  } else if (entry.cached) {
+    pill.textContent = "Cached";
+    pill.classList.add("ok");
+    $("download-btn").hidden = true;
+  } else {
+    pill.textContent = "Not downloaded";
+    pill.classList.add("warn");
+    $("download-btn").hidden = state.downloading;
+  }
+  $("cancel-download").hidden = !state.downloading;
+}
+
+function paintLangWarn() {
+  const lang = $("language").value;
+  const show = segValue("backend") === "mlx-audio" && state.cohere.length && !state.cohere.includes(lang);
+  $("lang-warn").hidden = !show;
+  $("lang-warn").textContent = show ? lang + " is not supported by Cohere. It will fall back to auto." : "";
+}
+
+function paintMcp() {
+  $("mcp-snippet").textContent = state.mcp[state.mcpKey] || "";
+}
+
+function paintDoctor(checks) {
+  const row = $("doctor-row");
+  row.replaceChildren();
+  (checks || []).forEach((check) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pillbtn";
+    const dot = document.createElement("i");
+    dot.className = check.status === "ok" || check.status === "warn" || check.status === "fail" ? check.status : "";
+    btn.appendChild(dot);
+    btn.appendChild(document.createTextNode(check.name));
+    const hint = [check.detail, check.fix_hint].filter(Boolean).join(" — ");
+    btn.title = hint;
+    row.appendChild(btn);
+  });
+}
+
+function paintBanner() {
+  const banner = $("banner");
+  banner.replaceChildren();
+  if (state.configError) {
+    banner.hidden = false;
+    banner.append(document.createTextNode(state.configError));
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "tiny";
+    open.textContent = "Open escriba.toml";
+    open.addEventListener("click", openConfig);
+    banner.appendChild(open);
+    return;
+  }
+  if (state.active || state.busy) {
+    banner.hidden = false;
+    banner.textContent = "Recording in progress — changes will wait until recording stops";
+    return;
+  }
+  banner.hidden = true;
+}
+
+function paintFooter() {
+  const dirty = isDirty();
+  const blocked = !!state.configError;
+  $("revert-btn").hidden = !dirty;
+  $("cancel-queue").hidden = !state.saveQueued;
+  const btn = $("save-btn");
+  btn.disabled = blocked || state.saveQueued;
+  if (state.saveQueued) btn.textContent = "Queued…";
+  else if ((state.active || state.busy) && !blocked) btn.textContent = "Queue Save";
+  else btn.textContent = "Save Changes";
+  const status = $("save-status");
+  if (state.lastError) status.textContent = state.lastError;
+  else if (state.saveQueued) status.textContent = "Queued — will save when recording ends";
+  else if ((state.active || state.busy) && dirty) status.textContent = "Recording active — save paused";
+  else if (dirty) status.textContent = "Unsaved changes";
+  else if (state.justSaved) status.textContent = "Saved";
+  else status.textContent = "All changes saved";
+  $("rec-dot").classList.toggle("on", !!(state.active || state.busy));
+  $("rec-label").textContent = state.active || state.busy ? "Recording" : "Idle";
+}
+
+function refresh() {
+  paintLangWarn();
+  paintCache();
+  paintFooter();
+}
+
+function applyConfig(config) {
+  const audio = config.audio || {};
+  const streaming = config.streaming || {};
+  const speaker = (config.speaker && config.speaker.mode) || (streaming.speaker && streaming.speaker.mode) || "pyannote";
+  state.threshold = (config.speaker && config.speaker.threshold) ?? (streaming.speaker && streaming.speaker.threshold) ?? 0.3;
+  setSeg("audio-source", audio.audio_source || "both");
+  $("keep-bt").checked = !!audio.keep_bluetooth_playback;
+  $("mic-boost").value = String(audio.mic_boost ?? 1.4);
+  $("mic-boost-out").textContent = Number($("mic-boost").value).toFixed(1) + "×";
+  const ar = config.auto_record || {};
+  setSeg("auto-record", !ar.enabled ? "off" : (ar.start_mode === "auto" ? "auto" : "prompt"));
+  setSeg("backend", streaming.backend || "mlx-whisper");
+  fillModels(false);
+  if (streaming.model_size && Array.from($("model").options).some((opt) => opt.value === streaming.model_size)) {
+    $("model").value = streaming.model_size;
+  }
+  $("language").value = streaming.language || "auto";
+  setSeg("speaker", speaker);
+  const output = config.output || {};
+  $("markdown-dir").value = output.markdown_dir || "";
+  $("auto-export").checked = !!output.auto_export_markdown;
+  const hooks = config.hooks || {};
+  $("hook-script").value = hooks.on_session_complete_script || "";
+  $("webhook").value = hooks.on_session_complete_webhook || "";
+  $("webhook-auth").value = hooks.on_session_complete_webhook_auth_env || "";
+  const ingest = config.ingest || {};
+  $("watch-dir").value = ingest.watch_dir || "";
+  $("ingest-enabled").checked = !!ingest.enabled;
+  $("ingest-archive").checked = !!ingest.archive_processed;
+  $("chunk").value = String(streaming.chunk_duration ?? 20);
+  $("vad-enabled").checked = streaming.vad_enabled !== false;
+  const vad = config.vad || {};
+  $("vad-silence").value = String(vad.min_silence_ms ?? 500);
+  $("vad-threshold").value = String(vad.threshold ?? 0.3);
+  const whisper = config.whisper || {};
+  $("whisper-cond").checked = !!whisper.condition_on_previous_text;
+  $("no-speech").value = String(whisper.no_speech_threshold ?? 0.6);
+  $("compression").value = String(whisper.compression_ratio_threshold ?? 2.4);
+  $("logprob").value = String(whisper.logprob_threshold ?? -1);
+  paintCache();
+  paintLangWarn();
+}
+
+function buildPayload(form) {
+  const auto = form.auto === "off"
+    ? {enabled: false}
+    : {enabled: true, start_mode: form.auto};
+  const payload = {
+    audio: {
+      audio_source: form.audio_source,
+      keep_bluetooth_playback: form.keep_bt,
+      mic_boost: form.mic_boost,
+    },
+    streaming: {
+      backend: form.backend,
+      model_size: form.model,
+      language: form.language,
+      chunk_duration: form.chunk,
+      vad_enabled: form.vad_enabled,
+    },
+    speaker: {mode: form.speaker, threshold: state.threshold},
+    auto_record: auto,
+    output: {markdown_dir: form.markdown_dir, auto_export_markdown: form.auto_export},
+    hooks: {
+      on_session_complete_script: form.hook_script,
+      on_session_complete_webhook: form.webhook,
+      on_session_complete_webhook_auth_env: form.webhook_auth,
+    },
+    ingest: {
+      watch_dir: form.watch_dir,
+      enabled: form.ingest_enabled,
+      archive_processed: form.ingest_archive,
+    },
+    vad: {min_silence_ms: form.vad_silence, threshold: form.vad_threshold},
+    whisper: {
+      condition_on_previous_text: form.whisper_cond,
+      no_speech_threshold: form.no_speech,
+      compression_ratio_threshold: form.compression,
+      logprob_threshold: form.logprob,
+    },
+  };
+  if (state.calendarsOk && state.selectable > 0 && (form.calendarDirty || form.calendars.length > 0)) {
+    if (form.calendarDirty && form.calendars.length === 0) {
+      throw new Error("Select at least one calendar");
+    }
+    if (form.calendarDirty) payload.calendar = {calendars: form.calendars};
+  }
+  Object.keys(form.sets).forEach((key) => {
+    if (form.sets[key]) payload[key] = form.sets[key];
+  });
+  if (form.clears.length) payload.clear_env_keys = form.clears;
+  return payload;
+}
+
+async function save(fromQueue) {
+  if (state.configError) return;
+  let payload;
+  try {
+    payload = buildPayload(collect());
+  } catch (err) {
+    state.lastError = err.message;
+    paintFooter();
+    return;
+  }
+  try {
+    const data = await api("/api/config", {method: "PUT", body: payload});
+    state.lastError = "";
+    state.justSaved = true;
+    state.saveQueued = false;
+    state.pendingClear = new Set();
+    state.pendingSet = {};
+    state.calendarDirty = false;
+    if (data.config) {
+      state.cfg = data.config;
+      applyConfig(data.config);
+    }
+    state.snapshot = JSON.stringify(collect());
+    paintKeys();
+    paintFooter();
+  } catch (err) {
+    if (err.status === 409 && !fromQueue) {
+      state.saveQueued = true;
+      state.active = true;
+      state.lastError = "";
+      paintBanner();
+      paintFooter();
+      return;
+    }
+    state.lastError = err.message || "Save failed";
+    if (fromQueue) state.saveQueued = true;
+    paintFooter();
+  }
+}
+
+function onSaveClick() {
+  if (state.configError || state.saveQueued) return;
+  if (state.active || state.busy) {
+    state.saveQueued = true;
+    state.lastError = "";
+    paintFooter();
+    return;
+  }
+  save(false);
+}
+
+function revert() {
+  if (!state.cfg) return;
+  state.pendingClear = new Set();
+  state.pendingSet = {};
+  state.calendarDirty = false;
+  state.saveQueued = false;
+  state.lastError = "";
+  state.justSaved = false;
+  applyConfig(state.cfg);
+  paintCalendars(state._calendarEntries || []);
+  paintKeys();
+  state.snapshot = JSON.stringify(collect());
+  refresh();
+}
+
+async function openConfig() {
+  try {
+    await api("/api/config/open", {method: "POST", body: {}});
+  } catch (err) {
+    state.lastError = err.message;
+    paintFooter();
+  }
+}
+
+async function reloadConfig() {
+  try {
+    await api("/api/config/reload", {method: "POST", body: {}});
+    await loadAll();
+  } catch (err) {
+    state.lastError = err.message;
+    state.configError = err.message;
+    paintBanner();
+    paintFooter();
+  }
+}
+
+async function refreshModels() {
+  const data = await api("/api/models");
+  state.asr = data.asr_models || {};
+  state.cohere = data.cohere_supported_languages || [];
+  fillModels(false);
+}
+
+let dlTimer = 0;
+async function startDownload() {
+  const entry = currentModelEntry();
+  if (!entry || entry.downloadable === false || entry.cached) return;
+  state.downloading = true;
+  paintCache();
+  try {
+    await api("/api/download-model", {
+      method: "POST",
+      body: {kind: "asr", backend: segValue("backend"), model_size: entry.id},
+    });
+  } catch (err) {
+    state.downloading = false;
+    state.lastError = err.message;
+    paintCache();
+    paintFooter();
+    return;
+  }
+  pollDownload();
+}
+
+async function pollDownload() {
+  window.clearTimeout(dlTimer);
+  try {
+    const data = await api("/api/download-model/status");
+    const pct = data.progress_pct || data.percent || 0;
+    $("dl-progress").hidden = data.status !== "downloading";
+    $("dl-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
+    if (data.status === "downloading") {
+      state.downloading = true;
+      dlTimer = window.setTimeout(pollDownload, 800);
+    } else {
+      state.downloading = false;
+      $("dl-progress").hidden = true;
+      await refreshModels();
+    }
+  } catch (err) {
+    state.downloading = false;
+    state.lastError = err.message;
+  }
+  paintCache();
+  paintFooter();
+}
+
+async function cancelDownload() {
+  try {
+    await api("/api/download-model/cancel", {method: "POST", body: {}});
+  } catch (err) {
+    state.lastError = err.message;
+  }
+  state.downloading = false;
+  $("dl-progress").hidden = true;
+  paintCache();
+  paintFooter();
+}
+
+function paintCalendars(entries) {
+  state._calendarEntries = entries;
+  const box = $("calendars");
+  box.replaceChildren();
+  let selectable = 0;
+  entries.forEach((entry) => {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = entry.name;
+    input.checked = !!entry.selected && !entry.skipped;
+    input.disabled = !!entry.skipped;
+    if (!entry.skipped) selectable += 1;
+    input.addEventListener("change", () => {
+      state.calendarDirty = true;
+      refresh();
+    });
+    const text = document.createElement("span");
+    text.textContent = entry.name;
+    label.append(input, text);
+    box.appendChild(label);
+  });
+  state.selectable = selectable;
+  state.calendarsOk = true;
+}
+
+function paintKeys() {
+  const root = $("key-rows");
+  root.replaceChildren();
+  KEYS.forEach((key) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const name = document.createElement("span");
+    name.className = "field";
+    name.textContent = key;
+    const pill = document.createElement("span");
+    pill.className = "cache";
+    const set = !!state.envSet[key] && !state.pendingClear.has(key);
+    pill.textContent = set || state.pendingSet[key] ? "Set" : "Not set";
+    const input = document.createElement("input");
+    input.type = "password";
+    input.placeholder = "Enter new key…";
+    input.autocomplete = "off";
+    input.className = "grow";
+    input.addEventListener("input", () => {
+      const value = input.value.trim();
+      if (value) {
+        state.pendingSet[key] = value;
+        state.pendingClear.delete(key);
+      } else {
+        delete state.pendingSet[key];
+      }
+      refresh();
+    });
+    row.append(name, pill, input);
+    if (set) {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "tiny";
+      clear.textContent = "Clear";
+      clear.addEventListener("click", () => {
+        state.pendingClear.add(key);
+        delete state.pendingSet[key];
+        input.value = "";
+        paintKeys();
+        refresh();
+      });
+      row.appendChild(clear);
+    }
+    root.appendChild(row);
+  });
+}
+
+async function loadDoctor() {
+  const data = await api("/api/doctor");
+  state.mcp = data.mcp_snippets || {};
+  paintMcp();
+  paintDoctor((data.doctor && data.doctor.checks) || []);
+}
+
+async function pollStatus() {
+  if (document.hidden) return;
+  try {
+    const data = await api("/api/status");
+    state.active = !!data.is_active;
+    state.busy = !!data.busy;
+    if (state.saveQueued && data.is_active === false && !data.busy) {
+      state.saveQueued = false;
+      await save(true);
+    }
+  } catch (_err) {
+    /* status poll is best-effort */
+  }
+  paintBanner();
+  paintFooter();
+}
+
+async function loadAll() {
+  const [configBody, models, version] = await Promise.all([
+    api("/api/config"),
+    api("/api/models"),
+    api("/api/version"),
+  ]);
+  state.asr = models.asr_models || {};
+  state.cohere = models.cohere_supported_languages || [];
+  state.configError = configBody.config_error || null;
+  state.configPath = configBody.config_path || "";
+  state.scriptsDir = configBody.scripts_dir || "";
+  state.allowlist = configBody.webhook_auth_env_allowlist || [];
+  state.envSet = configBody.env_keys || {};
+  state.cfg = configBody.config;
+  $("version-pill").textContent = version.version || "";
+  $("config-path").textContent = state.configPath;
+  $("config-path").title = state.configPath;
+  $("scripts-hint").textContent = state.scriptsDir ? "Scripts directory: " + state.scriptsDir : "";
+  const auth = $("webhook-auth");
+  auth.replaceChildren();
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "None";
+  auth.appendChild(none);
+  state.allowlist.forEach((name) => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    auth.appendChild(opt);
+  });
+  LANGUAGES.forEach((code) => {
+    if (!$("language").querySelector("option[value='" + code + "']")) {
+      const opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = code;
+      $("language").appendChild(opt);
+    }
+  });
+  applyConfig(state.cfg || {});
+  paintKeys();
+  try {
+    const cals = await api("/api/calendar/calendars");
+    paintCalendars(cals.calendars || []);
+    const hint = cals.permission_hint || cals.calendar_hint || cals.calendar_error || "";
+    $("cal-hint").textContent = hint;
+  } catch (_err) {
+    state.calendarsOk = false;
+    state.selectable = 0;
+    $("cal-hint").textContent = "Calendars unavailable";
+  }
+  try { await loadDoctor(); } catch (_err) { /* doctor strip stays empty */ }
+  state.calendarDirty = false;
+  state.pendingClear = new Set();
+  state.pendingSet = {};
+  state.snapshot = JSON.stringify(collect());
+  state.justSaved = false;
+  paintBanner();
+  paintFooter();
+}
+
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((el) => el.setAttribute("aria-selected", "false"));
+    tab.setAttribute("aria-selected", "true");
+    document.querySelectorAll(".tab-pane").forEach((pane) => pane.classList.remove("active"));
+    $("tab-" + tab.dataset.tab).classList.add("active");
+  });
+});
+bindSeg("audio-source");
+bindSeg("auto-record");
+bindSeg("speaker");
+bindSeg("backend", () => fillModels(true));
+bindSeg("mcp-switch", (value) => { state.mcpKey = value; paintMcp(); });
+$("model").addEventListener("change", refresh);
+$("language").addEventListener("change", refresh);
+["keep-bt","auto-export","ingest-enabled","ingest-archive","vad-enabled","whisper-cond"].forEach((id) => {
+  $(id).addEventListener("change", refresh);
+});
+["markdown-dir","hook-script","webhook","watch-dir","chunk","vad-silence","vad-threshold","no-speech","compression","logprob"].forEach((id) => {
+  $(id).addEventListener("input", refresh);
+});
+$("webhook-auth").addEventListener("change", refresh);
+$("mic-boost").addEventListener("input", () => {
+  $("mic-boost-out").textContent = Number($("mic-boost").value).toFixed(1) + "×";
+  refresh();
+});
+$("save-btn").addEventListener("click", onSaveClick);
+$("revert-btn").addEventListener("click", revert);
+$("cancel-queue").addEventListener("click", () => { state.saveQueued = false; paintFooter(); });
+$("open-config").addEventListener("click", openConfig);
+$("reload-config").addEventListener("click", reloadConfig);
+$("download-btn").addEventListener("click", startDownload);
+$("cancel-download").addEventListener("click", cancelDownload);
+$("recheck").addEventListener("click", () => loadDoctor().catch((err) => { state.lastError = err.message; paintFooter(); }));
+$("copy-mcp").addEventListener("click", async () => {
+  const text = $("mcp-snippet").textContent || "";
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_err) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  $("copy-mcp").textContent = "Copied ✓";
+  window.setTimeout(() => { $("copy-mcp").textContent = "Copy"; }, 1500);
+});
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    onSaveClick();
+  }
+});
+window.addEventListener("beforeunload", (event) => {
+  if (isDirty() || state.saveQueued) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
+setSeg("mcp-switch", "claude_code");
+loadAll().catch((err) => {
+  state.lastError = err.message || "Could not load preferences";
+  paintFooter();
+});
+setInterval(pollStatus, 2500);
+</script>
+</body>
+</html>
