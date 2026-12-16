@@ -906,18 +906,21 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _reload_live_config(self):
         """Reload escriba.toml + .env into the running config (shared write path)."""
-        from escriba.config import AppConfig
+        from dotenv import load_dotenv
+
         from escriba.calendar.apple_calendar import clear_upcoming_events_cache
+        from escriba.config import AppConfig
 
         with self.app_state._lock:
             reload_fn = self.app_state.reload_config
         if reload_fn:
             new_config = reload_fn()
         else:
-            from dotenv import load_dotenv
-
-            load_dotenv(override=True)
-            new_config = AppConfig.load()
+            # Honor the file this process is editing. load() with no path would
+            # snap back to the default user config and ignore the sibling .env.
+            config_path = self._config_file_path()
+            load_dotenv(config_path.parent / ".env", override=True)
+            new_config = AppConfig.load(config_path)
             with self.app_state._lock:
                 self.app_state.config = new_config
         clear_upcoming_events_cache()
