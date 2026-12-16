@@ -10,13 +10,11 @@ from escriba.app.database import Database
 from escriba.app.session import _build_custom_prompt
 from escriba.config import DEFAULT_SYSTEM_PROMPT
 
-
 @pytest.fixture
 def db(tmp_path: Path) -> Database:
     database = Database(tmp_path / "test.db")
     yield database
     database.close()
-
 
 # T53.1 — Round-trip persistence
 def test_user_notes_round_trip(db: Database) -> None:
@@ -26,7 +24,6 @@ def test_user_notes_round_trip(db: Database) -> None:
     session = db.get_session(session_id)
     assert session is not None
     assert session["user_notes"] == "My context notes"
-
 
 # T53.2 — Notes injection into DEFAULT_SYSTEM_PROMPT
 def test_user_notes_injected_into_default_prompt() -> None:
@@ -38,7 +35,6 @@ def test_user_notes_injected_into_default_prompt() -> None:
         user_notes="my notes",
     )
     assert "my notes" in result
-
 
 # T53.3 — Custom prompt without {user_notes} still includes notes as preamble
 def test_user_notes_prepended_when_placeholder_missing() -> None:
@@ -55,7 +51,6 @@ def test_user_notes_prepended_when_placeholder_missing() -> None:
     assert "important context" in result
     assert result.startswith("<user_notes>")
 
-
 # T53.4 — Custom prompt without {user_notes} — no KeyError raised
 def test_custom_prompt_without_placeholder_no_error() -> None:
     """Template with no {user_notes} and non-empty user_notes must not raise."""
@@ -71,7 +66,6 @@ def test_custom_prompt_without_placeholder_no_error() -> None:
         )
     except KeyError:
         pytest.fail("_build_custom_prompt raised KeyError with custom template")
-
 
 # T53.6 — No custom prompt still routes user_notes into the LLM call
 def test_generate_notes_no_prompt_honors_user_notes(tmp_path: Path) -> None:
@@ -121,7 +115,6 @@ def test_generate_notes_no_prompt_honors_user_notes(tmp_path: Path) -> None:
         "pre-fix code routes to generate_summary() instead"
     )
 
-
 # T53.7 — generate_notes persists the result to the DB on the active-session path
 def test_generate_notes_persists_result_to_db(tmp_path: Path) -> None:
     """generate_notes() must atomically append when it returns a non-empty result."""
@@ -159,7 +152,6 @@ def test_generate_notes_persists_result_to_db(tmp_path: Path) -> None:
         "notes will be lost when the session stops"
     )
 
-
 def test_generate_notes_appends_to_existing_notes(tmp_path: Path) -> None:
     """Re-enhance on the live path must append, not replace prior AI notes."""
     from unittest.mock import MagicMock, patch
@@ -190,7 +182,6 @@ def test_generate_notes_appends_to_existing_notes(tmp_path: Path) -> None:
     assert "Prior AI block" in notes
     assert "New AI block" in notes
 
-
 def test_generate_notes_does_not_persist_when_no_transcript(tmp_path: Path) -> None:
     """generate_notes() must NOT call db.save_notes when there is no transcript."""
     from unittest.mock import MagicMock
@@ -217,27 +208,4 @@ def test_generate_notes_does_not_persist_when_no_transcript(tmp_path: Path) -> N
     assert db_session is not None
     assert db_session["notes_text"] is None, (
         "save_notes was called despite no transcript — unexpected DB write"
-    )
-
-
-# T53.5 — DOM test: live-notepad textarea and session-user-notes-card are in index.html
-def test_dom_elements_present_in_index_html() -> None:
-    """index.html contains the live-notepad textarea and the unified notes card elements."""
-    index_path = (
-        Path(__file__).parent.parent
-        / "src"
-        / "escriba"
-        / "app"
-        / "static"
-        / "index.html"
-    )
-    content = index_path.read_text(encoding="utf-8")
-    assert 'id="live-notepad"' in content, (
-        "live-notepad textarea missing from index.html"
-    )
-    assert 'id="notes-rendered"' in content, (
-        "notes-rendered div missing from index.html"
-    )
-    assert 'id="session-notes-input"' in content, (
-        "session-notes-input missing from index.html"
     )

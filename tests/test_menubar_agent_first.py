@@ -1,8 +1,9 @@
 """Agent-first menu bar: template icons, non-blocking call notice, live health,
-Recent Sessions, Quick Note, and the demoted legacy dashboard."""
+Recent Sessions, Quick Note, and the compact Preferences window."""
 
 from __future__ import annotations
 
+import dataclasses
 import struct
 import threading
 import zlib
@@ -370,17 +371,73 @@ def test_quick_note_requires_active_recording(
 # --- layout / settings -----------------------------------------------------
 
 
-def test_legacy_dashboard_is_secondary_menu_item(
+def test_preferences_menu_item_uses_command_comma(
     monkeypatch, tmp_path, config, side_effects
 ) -> None:
     bar = _make_bar(monkeypatch, tmp_path, config)
     keys = list(bar.menu.keys())
 
-    assert "Open Escriba" not in keys
-    assert "Open Legacy Dashboard" in keys
-    assert keys.index("Open Legacy Dashboard") > keys.index("Reload Config")
-    assert keys.index("Start Recording") < keys.index("Recent Sessions")
+    assert "Open Legacy Dashboard" not in keys
+    assert "Preferences…" in keys
+    assert bar.menu["Preferences…"].key == ","
+    assert keys.index("Preferences…") < keys.index("Reload Config")
     assert keys[-1] == "Quit"
+
+
+def test_preferences_launcher_is_compact_and_rebuilds_when_stale(
+    monkeypatch, tmp_path, config, side_effects
+) -> None:
+    app = tmp_path / "Escriba Preferences.app"
+    monkeypatch.setattr(menubar, "_PREFERENCES_APP", app)
+
+    menubar._ensure_preferences_app()
+    launcher = app / "Contents" / "MacOS" / "open-preferences"
+    plist = app / "Contents" / "Info.plist"
+    text = launcher.read_text(encoding="utf-8")
+    plist_bytes = plist.read_bytes()
+    assert "width=680" in text
+    assert "height=520" in text
+    assert "min_size=(620, 460)" in text
+    assert "background_color" not in text
+
+    launcher.write_text(text + "\n# stale\n", encoding="utf-8")
+    menubar._ensure_preferences_app()
+    assert "# stale" not in launcher.read_text(encoding="utf-8")
+    assert plist.read_bytes() == plist_bytes
+
+    plist.write_bytes(plist_bytes + b" ")
+    menubar._ensure_preferences_app()
+    assert plist.read_bytes() == plist_bytes
+    assert "width=680" in launcher.read_text(encoding="utf-8")
+
+
+def test_reload_defers_menu_mutations_until_sync(
+    monkeypatch, tmp_path, config, side_effects
+) -> None:
+    bar = _make_bar(monkeypatch, tmp_path, config)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    reloaded = dataclasses.replace(
+        config,
+        auto_record=dataclasses.replace(config.auto_record, poll_interval=7),
+    )
+    monkeypatch.setattr(
+        menubar.AppConfig,
+        "load",
+        classmethod(lambda cls, config_path=None: reloaded),
+    )
+    applied: list[str] = []
+    bar._sync_audio_source_checkmarks = lambda: applied.append("checks")  # type: ignore[method-assign]
+    bar._mic_poll_timer = SimpleNamespace(interval=1)
+
+    bar._do_reload()
+    assert bar._config_ui_dirty is True
+    assert applied == []
+    assert bar._mic_poll_timer.interval == 1
+
+    bar._sync_ui_state(None)
+    assert applied == ["checks"]
+    assert bar._mic_poll_timer.interval == 7
+    assert bar._config_ui_dirty is False
 
 
 def test_audio_source_switch_persists_and_updates_config(

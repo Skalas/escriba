@@ -19,7 +19,6 @@ import pytest
 
 from tests.conftest import make_handler as _make_handler
 
-
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
@@ -38,7 +37,6 @@ def _make_wav(audio_bytes: bytes, sample_rate: int, sample_width: int, channels:
     header += struct.pack("<H", bits)
     header += b"data" + struct.pack("<I", data_size)
     return header + audio_bytes
-
 
 # ===========================================================================
 # Strand A — audio-capture correctness
@@ -71,7 +69,6 @@ def test_t1_32bit_pcm_normalized_into_unit_range() -> None:
     assert np.max(np.abs(audio)) <= 1.0
     assert np.max(np.abs(audio)) > 0.5  # not silence
 
-
 def test_t1_manual_parser_also_scales_32bit() -> None:
     """T1 (#88): the manual WAV fallback path uses the same bit-depth scaling."""
     from escriba.transcribe.streaming import StreamingTranscriber
@@ -89,7 +86,6 @@ def test_t1_manual_parser_also_scales_32bit() -> None:
         transcriber._process_wav_manual(wav)
 
     assert np.max(np.abs(captured["a"])) <= 1.0
-
 
 def test_t2_clock_advances_even_when_chunk_fails() -> None:
     """T2 (#90): a failed chunk still advances accumulated_audio_time."""
@@ -117,7 +113,6 @@ def test_t2_clock_advances_even_when_chunk_fails() -> None:
 
     assert transcriber.accumulated_audio_time == pytest.approx(before + 2.0, abs=0.05)
 
-
 def test_t4_resample_preserves_target_length() -> None:
     """T4 (#104): resampling maps a stream to the target sample count."""
     from escriba.audio.live_capture import _resample_int16
@@ -129,7 +124,6 @@ def test_t4_resample_preserves_target_length() -> None:
     # endpoints preserved
     assert out[0] == src[0]
     assert abs(int(out[-1]) - int(src[-1])) <= 1
-
 
 def test_t4_per_stream_chunk_bytes_encode_equal_durations() -> None:
     """T4 (#104): chunk sizes derived per-rate represent the same duration."""
@@ -144,7 +138,6 @@ def test_t4_per_stream_chunk_bytes_encode_equal_durations() -> None:
     # equal byte counts would NOT be equal durations
     assert mic_chunk != system_chunk
 
-
 def test_t3_swift_converter_guards_non_finite() -> None:
     """T3 (#92): the Swift converter guards NaN/Inf before Int16() (source check)."""
     src = Path("swift-audio-capture/Sources/audio-capture/PCMConverter.swift").read_text()
@@ -152,7 +145,6 @@ def test_t3_swift_converter_guards_non_finite() -> None:
     assert "clampToInt16" in src
     # every conversion routes through the guarded helper, none trap directly
     assert "Int16(max(-32768, min(32767" not in src
-
 
 # ===========================================================================
 # Strand B — recording lifecycle
@@ -189,7 +181,6 @@ def test_t5_start_failure_cleans_up_and_marks_db(tmp_path: Path) -> None:
     row = db.get_session(session.db_session_id)
     assert row is not None
     assert row["status"] == "error"
-
 
 def test_mic_failure_in_both_mode_keeps_recording_system_audio(tmp_path: Path) -> None:
     """A mic failure in 'both' mode degrades to system-only instead of aborting.
@@ -236,7 +227,6 @@ def test_mic_failure_in_both_mode_keeps_recording_system_audio(tmp_path: Path) -
     finally:
         session.stop()
 
-
 def test_mic_failure_in_mic_mode_still_aborts_and_stops_capture(tmp_path: Path) -> None:
     """T5 (#89): with no other source, a mic failure errors the session cleanly."""
     from escriba.app.database import Database
@@ -268,7 +258,6 @@ def test_mic_failure_in_mic_mode_still_aborts_and_stops_capture(tmp_path: Path) 
     assert row is not None
     assert row["status"] == "error"
 
-
 def _bare_capture() -> object:
     """Build a ScreenCaptureAudioCapture without the SWIFT_CLI_AVAILABLE guard."""
     from escriba.audio.screen_capture import ScreenCaptureAudioCapture
@@ -289,7 +278,6 @@ def _bare_capture() -> object:
     cap.audio_callback = None
     return cap
 
-
 def test_t6_t7_stop_reaps_process_even_when_flag_false() -> None:
     """T6/T7 (#91/#102): stop() terminates a live child even if is_capturing=False."""
     cap = _bare_capture()
@@ -302,7 +290,6 @@ def test_t6_t7_stop_reaps_process_even_when_flag_false() -> None:
 
     proc.terminate.assert_called_once()
     assert cap.process is None
-
 
 def test_t7_restart_always_stops_before_starting() -> None:
     """T7 (#102): restart() runs cleanup regardless of the is_capturing flag."""
@@ -318,7 +305,6 @@ def test_t7_restart_always_stops_before_starting() -> None:
     proc.terminate.assert_called_once()  # old process reaped
     mock_start.assert_called_once()
 
-
 def test_t8_terminate_workers_kills_pool_processes() -> None:
     """T8 (#100): a timed-out inference kills the worker process."""
     from escriba.summarize.llm_summary import _LocalInferenceProcess
@@ -333,7 +319,6 @@ def test_t8_terminate_workers_kills_pool_processes() -> None:
     worker.terminate.assert_called_once()
     worker.join.assert_called()
 
-
 def test_t9_stale_socket_reports_not_running_and_is_reaped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -346,7 +331,6 @@ def test_t9_stale_socket_reports_not_running_and_is_reaped(
 
     assert client_mod.is_daemon_running() is False
     assert not stale.exists()
-
 
 def test_t9_live_socket_reports_running(monkeypatch: pytest.MonkeyPatch) -> None:
     """T9 (#98): a socket with a real listener → True."""
@@ -371,7 +355,6 @@ def test_t9_live_socket_reports_running(monkeypatch: pytest.MonkeyPatch) -> None
         if sock_path.exists():
             sock_path.unlink()
 
-
 # ===========================================================================
 # Strand C — web-security pass
 # ===========================================================================
@@ -385,7 +368,6 @@ def _guard_handler(headers: dict) -> object:
     handler.server.server_address = ("127.0.0.1", 19876)
     return handler
 
-
 def test_t10_rejects_non_json_content_type() -> None:
     """T10 (#93): a non-application/json Content-Type is rejected with 415."""
     from escriba.app.server import ApiError
@@ -394,7 +376,6 @@ def test_t10_rejects_non_json_content_type() -> None:
     with pytest.raises(ApiError) as exc:
         handler._mutation_guard()
     assert exc.value.status == 415
-
 
 def test_t10_rejects_foreign_origin() -> None:
     """T10 (#93): a cross-origin request is rejected with 403."""
@@ -411,7 +392,6 @@ def test_t10_rejects_foreign_origin() -> None:
         handler._mutation_guard()
     assert exc.value.status == 403
 
-
 def test_t10_rejects_unexpected_host() -> None:
     """T10 (#93): an unexpected Host is rejected with 421 (DNS rebinding)."""
     from escriba.app.server import ApiError
@@ -422,7 +402,6 @@ def test_t10_rejects_unexpected_host() -> None:
     with pytest.raises(ApiError) as exc:
         handler._mutation_guard()
     assert exc.value.status == 421
-
 
 def test_t10_allows_same_origin_json() -> None:
     """T10 (#93): a well-formed same-origin JSON request passes the guard."""
@@ -435,30 +414,6 @@ def test_t10_allows_same_origin_json() -> None:
     )
     handler._mutation_guard()  # no raise
 
-
-def test_t11_no_inline_handlers_use_escattr() -> None:
-    """T11 (#95): no inline on*= handler interpolates via the unsound escAttr."""
-    import re
-
-    src = Path("src/escriba/app/static/index.html").read_text()
-    offenders = re.findall(r'on[a-z]+="[^"]*escAttr\(', src)
-    assert offenders == []
-    assert "function escJsAttr" in src
-
-
-def test_t11_escjsattr_escapes_breakout(tmp_path: Path) -> None:
-    """T11 (#95): escJsAttr escapes quotes/backslashes so a payload can't break out."""
-    import re
-
-    src = Path("src/escriba/app/static/index.html").read_text()
-    m = re.search(r"function escJsAttr\(s\)\s*\{.*?\n\}", src, re.DOTALL)
-    assert m, "escJsAttr not found"
-    body = m.group(0)
-    # It must escape the single quote and the backslash (the breakout chars).
-    assert r"\\'" in body or r"\'" in body
-    assert r"\\\\" in body
-
-
 def test_t12_env_value_with_newline_rejected() -> None:
     """T12 (#94): a config value containing a newline is rejected, not injected."""
     from escriba.app.server import ApiError, _Handler
@@ -466,7 +421,6 @@ def test_t12_env_value_with_newline_rejected() -> None:
     with pytest.raises(ApiError) as exc:
         _Handler._format_env_line("HUGGINGFACE_TOKEN", "x\nEVIL=1")
     assert exc.value.status == 400
-
 
 def test_t12_env_write_quotes_and_no_second_var(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -483,7 +437,6 @@ def test_t12_env_write_quotes_and_no_second_var(
         _Handler._update_env_file({"GEMINI_API_KEY": "x\nHUGGINGFACE_TOKEN=evil"})
     # the poisoned second var must not have been written
     assert "HUGGINGFACE_TOKEN=evil" not in Path(".env").read_text()
-
 
 def test_t13_telegram_error_does_not_log_token(
     caplog: pytest.LogCaptureFixture,
@@ -509,7 +462,6 @@ def test_t13_telegram_error_does_not_log_token(
     assert ok is False
     assert "SECRET_TOKEN_VALUE" not in caplog.text
 
-
 def test_t14_filename_cannot_inject_argv(tmp_path: Path) -> None:
     """T14 (#101): a crafted filename is one argv element, flags unchanged."""
     from escriba.transcribe.whisper import _build_command
@@ -523,7 +475,6 @@ def test_t14_filename_cannot_inject_argv(tmp_path: Path) -> None:
     assert "-rf" not in cmd
     # Base flags survive intact.
     assert "--model" in cmd
-
 
 def test_t14_filename_with_placeholder_literal_not_double_substituted(
     tmp_path: Path,

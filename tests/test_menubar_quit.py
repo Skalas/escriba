@@ -61,7 +61,7 @@ class _FakeAppState:
 def _fake_menubar(session, db, server=None):
     """A stand-in with just the attributes quit_app touches (no rumps.App)."""
     self = types.SimpleNamespace()
-    self._terminate_dashboard = lambda: None
+    self._terminate_preferences = lambda: None
     self.app_state = _FakeAppState(session)
     self.server = server
     self.db = db
