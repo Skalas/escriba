@@ -560,6 +560,42 @@ class AppConfig:
             raise ConfigValidationError(
                 f"streaming.chunk_duration must be > 0 (got {self.streaming.chunk_duration!r})"
             )
+        speaker = self.streaming.speaker
+        if speaker.mode not in {"none", "simple", "pyannote"}:
+            raise ConfigValidationError(
+                "streaming.speaker.mode must be one of "
+                f"{sorted({'none', 'simple', 'pyannote'})!r} (got {speaker.mode!r})"
+            )
+        if not (0.0 <= speaker.threshold <= 1.0):
+            raise ConfigValidationError(
+                "streaming.speaker.threshold must be between 0.0 and 1.0 "
+                f"(got {speaker.threshold!r})"
+            )
+        if self.vad.min_silence_duration_ms < 0:
+            raise ConfigValidationError(
+                "vad.min_silence_duration_ms must be >= 0 "
+                f"(got {self.vad.min_silence_duration_ms!r})"
+            )
+        if not (0.0 <= self.vad.threshold <= 1.0):
+            raise ConfigValidationError(
+                f"vad.threshold must be between 0.0 and 1.0 (got {self.vad.threshold!r})"
+            )
+        hall = self.hallucination
+        if not (0.0 <= hall.no_speech_threshold <= 1.0):
+            raise ConfigValidationError(
+                "hallucination.no_speech_threshold must be between 0.0 and 1.0 "
+                f"(got {hall.no_speech_threshold!r})"
+            )
+        if hall.compression_ratio_threshold <= 0:
+            raise ConfigValidationError(
+                "hallucination.compression_ratio_threshold must be > 0 "
+                f"(got {hall.compression_ratio_threshold!r})"
+            )
+        if hall.logprob_threshold > 0.0:
+            raise ConfigValidationError(
+                "hallucination.logprob_threshold must be <= 0.0 "
+                f"(got {hall.logprob_threshold!r})"
+            )
         if not (0.1 <= self.audio.mic_boost <= 5.0):
             raise ConfigValidationError(
                 f"audio.mic_boost must be between 0.1 and 5.0 "
@@ -782,9 +818,14 @@ class AppConfig:
         summarize = _get_toml_bool(streaming_section, "summarize")
         summary_model = _get_toml_str(streaming_section, "summary_model")
 
-        # Speaker
+        # Speaker — top-level [speaker] wins; fall back to legacy [streaming.speaker].
+        nested_speaker = _get_section(streaming_section, "speaker")
         speaker_mode = _get_toml_str(speaker_section, "mode")
+        if speaker_mode is None:
+            speaker_mode = _get_toml_str(nested_speaker, "mode")
         speaker_threshold = _get_toml_float(speaker_section, "threshold")
+        if speaker_threshold is None:
+            speaker_threshold = _get_toml_float(nested_speaker, "threshold")
 
         speaker_cfg = SpeakerConfig(
             mode=_resolve(speaker_mode, lambda: get_str_env("STREAMING_SPEAKER_MODE", "pyannote")),
@@ -1055,19 +1096,41 @@ def _deep_merge(base: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def check_toml_syntax(path: Path | None) -> str | None:
+    """Return a parse error when ``path`` exists but is not valid TOML.
+
+    ``None`` and missing files are not errors — there is nothing on disk to parse.
+    The returned string is safe to surface as ``config_error`` without rewriting
+    the file.
+    """
+    if path is None or not path.exists():
+        return None
+    try:
+        _load_toml(path)
+    except Exception as exc:
+        return f"malformed TOML in {path}: {exc}"
+    return None
+
+
 def update_config_toml(updates: dict[str, Any], path: Path) -> None:
     """
     Merge ``updates`` into the existing TOML file and write it back.
 
     Unlike :func:`save_config_to_toml`, this preserves sections that are not
     present in ``updates`` instead of overwriting the whole file.
+
+    Raises:
+        ConfigValidationError: If ``path`` exists but cannot be parsed. The
+            file on disk is left untouched.
     """
     existing: dict[str, Any] = {}
     if path.exists():
         try:
             existing = _load_toml(path)
-        except Exception:
-            logger.warning("Could not parse existing config at %s; rewriting", path)
+        except Exception as exc:
+            raise ConfigValidationError(
+                f"Cannot save: malformed TOML in {path}: {exc}"
+            ) from exc
     merged = _deep_merge(existing, {k: v for k, v in updates.items() if k != "config_path"})
     save_config_to_toml(merged, path)
 
@@ -1105,6 +1168,10 @@ def config_to_dict(cfg: AppConfig) -> dict[str, Any]:
                 "mode": cfg.streaming.speaker.mode,
                 "threshold": cfg.streaming.speaker.threshold,
             },
+        },
+        "speaker": {
+            "mode": cfg.streaming.speaker.mode,
+            "threshold": cfg.streaming.speaker.threshold,
         },
         "vad": {
             "min_silence_ms": cfg.vad.min_silence_duration_ms,
